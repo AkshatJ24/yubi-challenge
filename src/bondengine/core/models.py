@@ -249,11 +249,13 @@ class TermSheet(BaseModel):
             )
 
     def _validate_amortization(self) -> None:
+        """Validate amortization bounds, strict ordering, pre-maturity sum, and maturity step."""
         if not self.amortization:
             return
         prev_date: date | None = None
         with engine_context():
-            total_pct = Decimal(0)
+            pre_maturity_pct = Decimal(0)
+            maturity_step: AmortizationStep | None = None
             for step in self.amortization:
                 if not (self.issue_date < step.date <= self.maturity_date):
                     raise InvalidTermSheet(
@@ -268,12 +270,25 @@ class TermSheet(BaseModel):
                         code="INVALID_AMORTIZATION",
                     )
                 prev_date = step.date
-                total_pct += step.pct_of_original
-            if total_pct > Decimal(100):
+                if step.date == self.maturity_date:
+                    maturity_step = step
+                else:
+                    pre_maturity_pct += step.pct_of_original
+
+            if pre_maturity_pct >= Decimal(100):
                 raise InvalidTermSheet(
-                    f"Sum of amortization percentages ({total_pct}) exceeds 100",
-                    code="INVALID_AMORTIZATION",
+                    f"Sum of pre-maturity amortization percentages ({pre_maturity_pct}) "
+                    f"must be strictly less than 100",
+                    code="AMORT_FULLY_REPAID_BEFORE_MATURITY",
                 )
+            if maturity_step is not None:
+                expected_maturity_pct = Decimal(100) - pre_maturity_pct
+                if maturity_step.pct_of_original != expected_maturity_pct:
+                    raise InvalidTermSheet(
+                        f"Maturity amortization step ({maturity_step.pct_of_original}) must "
+                        f"equal remaining principal percentage ({expected_maturity_pct})",
+                        code="AMORT_MATURITY_STEP_MISMATCH",
+                    )
 
     def _validate_coupon_schedule(self) -> None:
         if not self.coupon_schedule:

@@ -73,15 +73,28 @@ def _icma_period_year_fraction(
     ts: TermSheet,
     period: Period,
 ) -> Decimal:
-    """Compute ICMA Rule 251 year fraction for a regular or stub coupon period."""
+    """Compute ICMA Rule 251 year fraction for a regular or stub coupon period.
+
+    Uses unadjusted period boundaries (falling back to ``accrual_start`` /
+    ``accrual_end`` when ``None``) so ``adjust_accrual=True`` never shifts the
+    ICMA Rule 251 quasi-coupon grid.
+    """
     freq = ts.frequency
     with engine_context():
         if not period.is_stub:
             return _ONE / Decimal(freq)
 
         step_months = 12 // freq
-        start = period.accrual_start
-        end = period.accrual_end
+        start = (
+            period.unadjusted_start
+            if period.unadjusted_start is not None
+            else period.accrual_start
+        )
+        end = (
+            period.unadjusted_end
+            if period.unadjusted_end is not None
+            else period.accrual_end
+        )
         is_back = period.stub_type in (Stub.SHORT_BACK, Stub.LONG_BACK)
 
         if is_back:
@@ -105,7 +118,7 @@ def _icma_period_year_fraction(
                 q_curr = q_next
             return total
 
-        # Front stub (short or long): step backward from accrual_end using regular grid anchor
+        # Front stub (short or long): step backward from unadjusted end on regular grid anchor
         grid_anchor = (
             ts.first_coupon_date if ts.first_coupon_date is not None else ts.maturity_date
         )
@@ -166,7 +179,8 @@ def compute_period_amounts(
 ) -> tuple[Period, ...]:
     """Populate notional, coupon rate, coupon amount, principal, and redemption premium.
 
-    Enforces I-07 (``sum(principal_paid) == ts.face`` exactly in Decimal).
+    Enforces I-07 (``sum(principal_paid) == ts.face`` exactly in Decimal) and evaluates
+    step-up effective dates against each period's unadjusted start date (PLAN.md D3).
     """
     if not periods:
         raise InvalidTermSheet("Schedule must contain at least one period", code="EMPTY_SCHEDULE")
@@ -179,13 +193,16 @@ def compute_period_amounts(
         n_periods = len(periods)
         for idx, p in enumerate(periods):
             is_last = idx == n_periods - 1
+            unadj_start = (
+                p.unadjusted_start if p.unadjusted_start is not None else p.accrual_start
+            )
             unadj_end = p.unadjusted_end if p.unadjusted_end is not None else p.accrual_end
 
             if ts.frequency == 0:
                 rate = _ZERO
                 coupon_amt = _ZERO
             else:
-                rate = _coupon_rate_for_period(ts, p.accrual_start)
+                rate = _coupon_rate_for_period(ts, unadj_start)
                 if ts.day_count == DayCount.ACT_ACT_ICMA:
                     yf = _icma_period_year_fraction(ts, p)
                 else:

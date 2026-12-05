@@ -533,3 +533,185 @@ def test_I07_I13_property_random_term_sheets(
             assert WEEKENDS_ONLY.is_business_day(p.pay_date)
         if bdc == BDC.MODIFIED_FOLLOWING and p.unadjusted_end is not None:
             assert p.pay_date.month == p.unadjusted_end.month
+
+
+def test_E07_A1_icma_stub_adjust_accrual_uses_unadjusted_grid(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-07/A1: ICMA Rule 251 stub uses unadjusted dates when adjust_accrual=True and False."""
+    common: dict[str, object] = {
+        "issue_date": "2025-11-15",
+        "maturity_date": "2026-07-31",
+        "coupon_rate": "0.08",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "stub": "SHORT_FRONT",
+        "bdc": "FOLLOWING",
+        "eom": False,
+    }
+    with engine_context():
+        expected_stub_coupon = Decimal(77) / (Decimal(2) * Decimal(184)) * Decimal(8)
+
+    # adjust_accrual=True: accrual dates shift to Monday, but ICMA stub stays on unadjusted grid
+    ts_adj = _make_ts(id="A1-ADJ", adjust_accrual=True, **common)
+    p_adj = build_schedule(ts_adj, weekends_only_calendar)
+    assert len(p_adj) == 2
+    assert p_adj[0].accrual_start == date(2025, 11, 17)
+    assert p_adj[0].accrual_end == date(2026, 2, 2)
+    assert p_adj[0].unadjusted_start == date(2025, 11, 15)
+    assert p_adj[0].unadjusted_end == date(2026, 1, 31)
+    assert p_adj[0].coupon_amount == expected_stub_coupon
+    assert p_adj[1].coupon_amount == Decimal(4)
+
+    # adjust_accrual=False (default): unadjusted behaviour is identical and unchanged
+    ts_unadj = _make_ts(id="A1-UNADJ", adjust_accrual=False, **common)
+    p_unadj = build_schedule(ts_unadj, weekends_only_calendar)
+    assert len(p_unadj) == 2
+    assert p_unadj[0].accrual_start == date(2025, 11, 15)
+    assert p_unadj[0].accrual_end == date(2026, 1, 31)
+    assert p_unadj[0].pay_date == date(2026, 2, 2)
+    assert p_unadj[0].coupon_amount == expected_stub_coupon
+    assert p_unadj[1].coupon_amount == Decimal(4)
+
+
+def test_E15_A2_step_up_adjust_accrual_uses_unadjusted_start(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-15/A2: Step-up lookup compares effective_from against unadjusted_start (D3)."""
+    common: dict[str, object] = {
+        "issue_date": "2025-01-31",
+        "maturity_date": "2027-01-31",
+        "coupon_rate": "0.06",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": False,
+        "coupon_schedule": [CouponStep(effective_from=date(2026, 1, 31), rate=D("0.10"))],
+    }
+
+    # adjust_accrual=True: period 2 adjusts start 2026-01-31 (Sat) -> 2026-01-30 (Fri), still 10%
+    ts_adj = _make_ts(id="A2-ADJ", adjust_accrual=True, **common)
+    p_adj = build_schedule(ts_adj, weekends_only_calendar)
+    assert len(p_adj) == 4
+    assert p_adj[2].accrual_start == date(2026, 1, 30)
+    assert p_adj[2].unadjusted_start == date(2026, 1, 31)
+    assert p_adj[2].coupon_rate == D("0.10")
+    assert p_adj[2].coupon_amount == Decimal("5")
+    assert [p.coupon_amount for p in p_adj] == [Decimal("3"), Decimal("3"), Decimal("5"), Decimal("5")]
+
+    # adjust_accrual=False (default): unadjusted behaviour unchanged
+    ts_unadj = _make_ts(id="A2-UNADJ", adjust_accrual=False, **common)
+    p_unadj = build_schedule(ts_unadj, weekends_only_calendar)
+    assert len(p_unadj) == 4
+    assert p_unadj[2].accrual_start == date(2026, 1, 31)
+    assert p_unadj[2].coupon_rate == D("0.10")
+    assert p_unadj[2].coupon_amount == Decimal("5")
+    assert [p.coupon_amount for p in p_unadj] == [
+        Decimal("3"),
+        Decimal("3"),
+        Decimal("5"),
+        Decimal("5"),
+    ]
+
+
+def test_E14_B1_I14_amortization_fully_repaid_before_maturity_raises(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-14/B1/I-14: Pre-maturity amortization summing to >= 100 raises typed error."""
+    # Exact 100% before maturity (repro)
+    with pytest.raises(InvalidTermSheet) as exc_eq:
+        _make_ts(
+            id="B1-REPRO",
+            issue_date="2024-03-15",
+            maturity_date="2028-03-15",
+            frequency=1,
+            redemption="105",
+            amortization=[
+                AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("50")),
+                AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("50")),
+            ],
+        )
+    assert exc_eq.value.code == "AMORT_FULLY_REPAID_BEFORE_MATURITY"
+
+    # > 100% before maturity
+    with pytest.raises(InvalidTermSheet) as exc_gt:
+        _make_ts(
+            id="B1-OVER",
+            issue_date="2024-03-15",
+            maturity_date="2028-03-15",
+            frequency=1,
+            amortization=[
+                AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("60")),
+                AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("50")),
+            ],
+        )
+    assert exc_gt.value.code == "AMORT_FULLY_REPAID_BEFORE_MATURITY"
+
+    # Valid < 100% pre-maturity amortization still leaves positive maturity notional and premium
+    ts_ok = _make_ts(
+        id="B1-OK",
+        issue_date="2024-03-15",
+        maturity_date="2028-03-15",
+        frequency=1,
+        bdc="UNADJUSTED",
+        redemption="105",
+        amortization=[
+            AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("40")),
+            AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("50")),
+        ],
+    )
+    periods = build_schedule(ts_ok, weekends_only_calendar)
+    assert sum((p.principal_paid for p in periods), Decimal(0)) == Decimal(100)
+    assert periods[-1].principal_paid == Decimal(10)
+    assert periods[-1].redemption_premium == Decimal("0.5")
+
+
+def test_E14_B2_I14_amortization_maturity_step_mismatch_raises(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-14/B2/I-14: Explicit maturity amortization step must equal 100 - sum(earlier) exactly."""
+    # Under-specified maturity step (repro: 30 + 50 != 100)
+    with pytest.raises(InvalidTermSheet) as exc_low:
+        _make_ts(
+            id="B2-REPRO-LOW",
+            issue_date="2024-03-15",
+            maturity_date="2026-03-15",
+            frequency=2,
+            amortization=[
+                AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("30")),
+                AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("50")),
+            ],
+        )
+    assert exc_low.value.code == "AMORT_MATURITY_STEP_MISMATCH"
+
+    # Over-specified maturity step (30 + 80 != 100)
+    with pytest.raises(InvalidTermSheet) as exc_high:
+        _make_ts(
+            id="B2-OVER",
+            issue_date="2024-03-15",
+            maturity_date="2026-03-15",
+            frequency=2,
+            amortization=[
+                AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("30")),
+                AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("80")),
+            ],
+        )
+    assert exc_high.value.code == "AMORT_MATURITY_STEP_MISMATCH"
+
+    # Exact maturity step (30 + 70 == 100) is accepted and conserves face
+    ts_exact = _make_ts(
+        id="B2-EXACT",
+        issue_date="2024-03-15",
+        maturity_date="2026-03-15",
+        frequency=2,
+        bdc="UNADJUSTED",
+        amortization=[
+            AmortizationStep(date=date(2025, 3, 15), pct_of_original=D("30")),
+            AmortizationStep(date=date(2026, 3, 15), pct_of_original=D("70")),
+        ],
+    )
+    periods = build_schedule(ts_exact, weekends_only_calendar)
+    assert periods[1].principal_paid == Decimal(30)
+    assert periods[-1].principal_paid == Decimal(70)
+    assert sum((p.principal_paid for p in periods), Decimal(0)) == Decimal(100)
+
