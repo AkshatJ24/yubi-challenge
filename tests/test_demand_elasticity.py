@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import random
+from collections import Counter
 from datetime import date
 from decimal import Decimal
 
@@ -38,6 +39,7 @@ from bondengine.demand import (
     price_yield_elasticity,
     revenue_max_price,
 )
+from bondengine.demand.auction import DEFAULT_QUANTUM
 from bondengine.pricing import price as price_bond
 
 
@@ -415,3 +417,182 @@ def test_I12_property_auction_conservation_priority_and_permutation_invariance(
     random.Random(shuffle_seed).shuffle(shuffled)
     res_shuffled = clear_uniform_price(shuffled, Decimal(size), lot=Decimal(1))
     assert res_shuffled == res
+
+
+def test_D8_F1_F4_I12_default_quantum_tie_breaks_missing_ids_and_cap_redistribute() -> None:
+    """D8/F1/F4/I-12: Default quantum 1e-10, missing/dup bidder_ids, tie-break order, F4 cap."""
+    # 1. Default quantum 1e-10: 3 equal marginal bids of 100 for remaining=100
+    # exact_share = 33.333333333333... -> floor = 33.3333333333; leftover = 1e-10 -> 1 winner
+    # Tie-break order: remainder DESC (tied) -> bid_id ASC ("" < "A" < "B")
+    bids_def = [
+        Bid("B", D("100"), D("100")),
+        Bid(None, D("100"), D("100")),
+        Bid("A", D("100"), D("100")),
+    ]
+    res_def = clear_uniform_price(bids_def, "100")
+    assert res_def.total_allocated == Decimal(100)
+    assert Decimal("1e-10") == DEFAULT_QUANTUM
+    by_id = {a.bidder_id: a.allocated_quantity for a in res_def.allocations}
+    assert by_id == {
+        "": Decimal("33.3333333334"),
+        "A": Decimal("33.3333333333"),
+        "B": Decimal("33.3333333333"),
+    }
+
+    # 2. Same bid_id tie-break falls through to quantity DESC, then input_index ASC
+    bids_dup = [
+        Bid("", D("100"), D("100")),
+        Bid(None, D("100"), D("100")),
+        Bid("  ", D("100"), D("100")),
+    ]
+    res_dup = clear_uniform_price(bids_dup, "100", lot="1")
+    assert res_dup.total_allocated == Decimal(100)
+    assert Counter((a.bidder_id, a.allocated_quantity) for a in res_dup.allocations) == Counter(
+        {("", Decimal(34)): 1, ("", Decimal(33)): 2}
+    )
+
+    # 3. F4 cap-and-redistribute: non-multiple-of-quantum bid caps at bid_qty, excess redistributed
+    bids_f4 = [
+        Bid("B1", D("100"), D("0.6")),
+        Bid("B2", D("100"), D("9.5")),
+    ]
+    res_f4 = clear_uniform_price(bids_f4, "10", quantum="1")
+    assert res_f4.total_allocated == Decimal(10)
+    f4_map = {a.bidder_id: a.allocated_quantity for a in res_f4.allocations}
+    assert f4_map == {"B1": Decimal("0.6"), "B2": Decimal("9.4")}
+    assert all(a.allocated_quantity <= a.bid_quantity for a in res_f4.allocations)
+
+    # 4. Discriminatory clearing_price and fill_ratio verification
+    bids_disc = [
+        Bid("B1", D("101"), D("300")),
+        Bid("B2", D("100"), D("400")),
+        Bid("B3", D("99"), D("300")),
+    ]
+    d_res = clear_discriminatory(bids_disc, "500", lot="1")
+    assert d_res.total_allocated == Decimal(500)
+    assert [(a.bidder_id, a.clearing_price, a.allocated_quantity, a.fill_ratio) for a in d_res.allocations] == [
+        ("B1", D("101"), Decimal(300), Decimal(1)),
+        ("B2", D("100"), Decimal(200), Decimal("0.5")),
+        ("B3", D("99"), Decimal(0), Decimal(0)),
+    ]
+
+
+@settings(derandomize=True, max_examples=120)
+@given(
+    raw_bids=st.lists(
+        st.tuples(
+            st.sampled_from([None, "", "A", "B", "C", "DUP"]),
+            st.integers(min_value=9950, max_value=10050),
+            st.integers(min_value=1, max_value=2500),
+        ),
+        min_size=1,
+        max_size=16,
+    ),
+    size_tenths=st.integers(min_value=1, max_value=15000),
+    quantum_str=st.sampled_from(["1e-10", "1", "0.25"]),
+    discriminatory=st.booleans(),
+    shuffle_seed=st.integers(min_value=0, max_value=100000),
+)
+def test_I12_F1_F4_property_auction_full_invariants_and_multiset_permutation(
+    raw_bids: list[tuple[str | None, int, int]],
+    size_tenths: int,
+    quantum_str: str,
+    discriminatory: bool,
+    shuffle_seed: int,
+) -> None:
+    """I-12/F1/F4: Full conservation, cap, priority, WAP, fill_ratio, and shuffle invariance."""
+    with engine_context():
+        bids = [
+            Bid(
+                bidder_id=bid_id,
+                price=Decimal(p_cents) / Decimal(100),
+                quantity=Decimal(q_tenths) / Decimal(10),
+            )
+            for bid_id, p_cents, q_tenths in raw_bids
+        ]
+        size = Decimal(size_tenths) / Decimal(10)
+    quantum = D(quantum_str)
+    clear_fn = clear_discriminatory if discriminatory else clear_uniform_price
+
+    res = clear_fn(bids, size, quantum=quantum)
+    with engine_context():
+        total_demand = sum((b.quantity for b in bids), Decimal(0))
+        total_alloc = sum((a.allocated_quantity for a in res.allocations), Decimal(0))
+    assert total_alloc == res.total_allocated
+
+    if total_demand >= size:
+        assert res.fully_subscribed is True and res.undersubscribed is False
+        assert total_alloc == size
+    else:
+        assert res.fully_subscribed is False and res.undersubscribed is True
+        assert total_alloc == total_demand
+
+    with engine_context():
+        for a in res.allocations:
+            assert Decimal(0) <= a.allocated_quantity <= a.bid_quantity
+            assert a.fill_ratio == a.allocated_quantity / a.bid_quantity
+            if a.bid_price > res.cutoff_price:
+                assert a.allocated_quantity == a.bid_quantity
+            if a.bid_price < res.cutoff_price:
+                assert a.allocated_quantity == Decimal(0)
+            if discriminatory:
+                assert a.clearing_price == a.bid_price
+            else:
+                assert a.clearing_price == res.cutoff_price
+        if discriminatory:
+            expected_wap = (
+                sum((a.clearing_price * a.allocated_quantity for a in res.allocations), Decimal(0))
+                / total_alloc
+            )
+            assert res.weighted_average_price == expected_wap
+            assert res.cutoff_price <= res.weighted_average_price <= max(b.price for b in bids)
+        else:
+            assert res.weighted_average_price == res.cutoff_price
+
+    # F1 permutation invariance: compare allocation multiset keyed by (bidder_id, price, qty, alloc)
+    shuffled = list(bids)
+    random.Random(shuffle_seed).shuffle(shuffled)
+    res_shuf = clear_fn(shuffled, size, quantum=quantum)
+    assert res_shuf.cutoff_price == res.cutoff_price
+    assert res_shuf.total_allocated == res.total_allocated
+    assert res_shuf.weighted_average_price == res.weighted_average_price
+    assert Counter(
+        (a.bidder_id, a.bid_price, a.bid_quantity, a.allocated_quantity) for a in res_shuf.allocations
+    ) == Counter(
+        (a.bidder_id, a.bid_price, a.bid_quantity, a.allocated_quantity) for a in res.allocations
+    )
+
+
+@settings(derandomize=True, max_examples=100)
+@given(
+    raw_levels=st.lists(
+        st.tuples(
+            st.integers(min_value=5000, max_value=15000),
+            st.integers(min_value=1, max_value=10000),
+        ),
+        min_size=2,
+        max_size=12,
+    ),
+)
+def test_I12_property_arc_elasticity_exact_midpoint_and_strict_sign(
+    raw_levels: list[tuple[int, int]],
+) -> None:
+    """I-12: Arc elasticities match exact midpoint formula and are strictly < 0 on positive bids."""
+    with engine_context():
+        levels = [
+            {"price": str(Decimal(p_cents) / Decimal(100)), "quantity": str(q)}
+            for p_cents, q in raw_levels
+        ]
+    ladder = DemandLadder.from_levels(levels, cumulative=False)
+    if len(ladder.points) < 2:
+        return
+    arcs = arc_elasticity(ladder)
+    assert len(arcs) == len(ladder.points) - 1
+    with engine_context():
+        for i, e in enumerate(arcs):
+            p1, q1 = ladder.points[i].price, ladder.points[i].quantity
+            p2, q2 = ladder.points[i + 1].price, ladder.points[i + 1].quantity
+            expected = ((q2 - q1) / (p2 - p1)) * ((p1 + p2) / (q1 + q2))
+            assert e < Decimal(0)
+            assert_dec_close(e, expected, tol="1e-30")
+
