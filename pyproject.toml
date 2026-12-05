@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bondengine"
+version = "0.1.0"
+description = "Deterministic, high-precision fixed-income bond pricing and analytics engine"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.5.5",
+    "pydantic==2.14.4",
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "hypothesis==6.170.28",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bondengine = ["data/*.json", "api/ui/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "slow: marks tests that take longer to run",
+    "quantlib: parity tests requiring optional QuantLib",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
+ignore = ["E501", "SIM102", "SIM105", "SIM108", "UP042", "UP047"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/bondengine/core/errors.py" = ["N818"]
+"tests/**/*.py" = ["N802"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+disallow_any_generics = true
+mypy_path = "src"

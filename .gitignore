@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+ai_audit_notes.txt
+
+*.egg-info/
+.staging/
+TEST_REPORT*.md
+.hypothesis/

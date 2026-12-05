@@ -1,0 +1,102 @@
+{
+  "hand_derived": [
+    {
+      "name": "two_year_6pct_semi_30_360_at_5pct",
+      "description": "2y 6% semiannual 30/360 US bond priced on coupon date at 5% yield: exact P = 100 + 5315220/2825761",
+      "verified": true,
+      "term_sheet": {
+        "id": "GOLD-2Y-30360",
+        "face": "100",
+        "issue_date": "2024-03-15",
+        "maturity_date": "2026-03-15",
+        "coupon_rate": "0.06",
+        "frequency": 2,
+        "day_count": "THIRTY_360_US",
+        "bdc": "UNADJUSTED",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "100",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2024-03-15",
+      "yield": "0.05",
+      "expected_clean": "101.8809871040",
+      "expected_dirty": "101.8809871040",
+      "expected_accrued": "0.0000000000",
+      "tolerance": "1e-10"
+    },
+    {
+      "name": "final_period_simple_interest_E05",
+      "description": "1 day before maturity in 181-day ICMA period: P_dirty = 745720/7241, AI = 540/181",
+      "verified": true,
+      "term_sheet": {
+        "id": "GOLD-E05-SIMPLE",
+        "face": "100",
+        "issue_date": "2025-03-15",
+        "maturity_date": "2026-03-15",
+        "coupon_rate": "0.06",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "UNADJUSTED",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "100",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-03-14",
+      "yield": "0.05",
+      "expected_clean": "100.0023500310",
+      "expected_dirty": "102.9857754454",
+      "expected_accrued": "2.9834254144",
+      "tolerance": "1e-10"
+    },
+    {
+      "name": "icma_45_of_182_days_accrued",
+      "description": "45 days into 182-day ICMA period [2023-09-15, 2024-03-15]: AI = 135/182",
+      "verified": true,
+      "term_sheet": {
+        "id": "GOLD-ICMA-45D",
+        "face": "100",
+        "issue_date": "2023-09-15",
+        "maturity_date": "2025-09-15",
+        "coupon_rate": "0.06",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "UNADJUSTED",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "100",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2023-10-30",
+      "yield": "0.06",
+      "expected_accrued": "0.7417582418",
+      "tolerance": "1e-10"
+    }
+  ],
+  "excel_doc_unverified": [
+    {
+      "name": "excel_price_yield_doc_example",
+      "description": "Microsoft Excel PRICE/YIELD documentation example (UNVERIFIED: confirm with QuantLib/Excel)",
+      "verified": false,
+      "term_sheet": {
+        "id": "EXCEL-DOC-001",
+        "face": "100",
+        "issue_date": "2007-11-15",
+        "maturity_date": "2017-11-15",
+        "coupon_rate": "0.0575",
+        "frequency": 2,
+        "day_count": "THIRTY_360_US",
+        "bdc": "UNADJUSTED",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "100",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2008-02-15",
+      "yield": "0.065",
+      "expected_clean": "94.63436162",
+      "tolerance": "1e-7"
+    }
+  ]
+}

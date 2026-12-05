@@ -1,0 +1,417 @@
+"""Unit, edge-case, and property tests for primary-market demand, elasticity, and auctions.
+
+Covers:
+- I-12 (monotone ladder -> arc elasticities <= 0; auction sum(alloc) == size exactly;
+  alloc_i <= qty_i; strictly better bids filled first; cutoff <= every fully-filled bid;
+  permutation invariance under bid shuffling)
+- I-14 (invalid ladders, non-monotone cumulative curves, bad bids raise DemandCurveError)
+- E-19 (ties, duplicate prices, single point, zero quantities, non-monotone cumulative,
+  undersubscribed auction)
+- E-22 (malformed ladder dicts, unknown keys, float rejection, invalid prices/quantities)
+"""
+
+from __future__ import annotations
+
+import random
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from tests.conftest import assert_dec_close
+
+from bondengine.core.decimal_ctx import D, engine_context
+from bondengine.core.errors import DemandCurveError
+from bondengine.core.models import PriceRequest, TermSheet
+from bondengine.dates.calendars import Calendar
+from bondengine.demand import (
+    Bid,
+    DemandLadder,
+    DemandPoint,
+    arc_elasticity,
+    clear_discriminatory,
+    clear_uniform_price,
+    implied_cutoff_yield,
+    loglog_elasticity,
+    point_elasticity_at,
+    price_yield_elasticity,
+    revenue_max_price,
+)
+from bondengine.pricing import price as price_bond
+
+
+def _sample_bond() -> TermSheet:
+    return TermSheet.from_dict(
+        {
+            "id": "DEMAND-BOND-001",
+            "face": "100",
+            "issue_date": "2024-03-15",
+            "maturity_date": "2029-03-15",
+            "coupon_rate": "0.075",
+            "frequency": 2,
+            "day_count": "ACT_ACT_ICMA",
+            "bdc": "UNADJUSTED",
+            "yield_convention": "PERIODIC",
+        }
+    )
+
+
+def test_arc_elasticity_hand_verified() -> None:
+    """Hand-verified midpoint arc elasticity for (100, 1000) -> (99, 1100) equals -199/21."""
+    ladder = DemandLadder.from_levels(
+        [
+            {"price": "100", "quantity": "1000"},
+            {"price": "99", "quantity": "1100"},
+        ],
+        cumulative=True,
+    )
+    arcs = arc_elasticity(ladder)
+    assert len(arcs) == 1
+    with engine_context():
+        expected = -Decimal(199) / Decimal(21)
+    assert_dec_close(arcs[0], expected, tol="1e-30")
+    assert_dec_close(arcs[0], "-9.4761904762", tol="1e-10")
+
+
+def test_loglog_elasticity_constant_and_hand_verified_four_point() -> None:
+    """Constant elasticity Q = A * P^(-2) yields eps = -2, R^2 = 1 to 1e-20; 4-pt OLS exact."""
+    # Exact constant-elasticity ladder: Q = 160,000,000 * P^(-2)
+    const_ladder = DemandLadder.from_levels(
+        [
+            {"price": "100", "quantity": "16000"},
+            {"price": "80", "quantity": "25000"},
+            {"price": "50", "quantity": "64000"},
+            {"price": "40", "quantity": "100000"},
+        ],
+        cumulative=True,
+    )
+    fit_exact = loglog_elasticity(const_ladder)
+    assert fit_exact.n == 4
+    assert_dec_close(fit_exact.epsilon, "-2", tol="1e-20")
+    assert_dec_close(fit_exact.r_squared, "1", tol="1e-20")
+    assert_dec_close(fit_exact.standard_error, "0", tol="1e-20")
+
+    # Hand-verified non-collinear 4-point ladder using powers of 2 so ln(2) cancels exactly:
+    # P = [128, 64, 32, 16], Q = [16, 64, 128, 512] -> eps = -1.6, R^2 = 64/65, SE = sqrt(0.02)
+    ols_ladder = DemandLadder.from_levels(
+        [
+            {"price": "128", "quantity": "16"},
+            {"price": "64", "quantity": "64"},
+            {"price": "32", "quantity": "128"},
+            {"price": "16", "quantity": "512"},
+        ],
+        cumulative=True,
+    )
+    fit_ols = loglog_elasticity(ols_ladder)
+    assert fit_ols.n == 4
+    with engine_context():
+        expected_r2 = Decimal(64) / Decimal(65)
+        expected_se = Decimal("0.02").sqrt()
+    assert_dec_close(fit_ols.epsilon, "-1.6", tol="1e-28")
+    assert_dec_close(fit_ols.r_squared, expected_r2, tol="1e-28")
+    assert_dec_close(fit_ols.standard_error, expected_se, tol="1e-28")
+
+
+def test_revenue_max_linear_interior_and_boundary_cases() -> None:
+    """Linear Q = 1000 - 5P maximizes revenue at P=100; inelastic ladder hits boundary flag."""
+    linear_ladder = DemandLadder.from_levels(
+        [
+            {"price": "160", "quantity": "200"},
+            {"price": "120", "quantity": "400"},
+            {"price": "80", "quantity": "600"},
+            {"price": "40", "quantity": "800"},
+        ],
+        cumulative=True,
+    )
+    rev = revenue_max_price(linear_ladder)
+    assert rev.boundary is False
+    assert rev.price == Decimal(100)
+    assert rev.quantity == Decimal(500)
+    assert rev.revenue == Decimal(50000)
+    assert rev.elasticity == Decimal(-1)
+
+    # Check point elasticity at P=100 equals -1 and quantity_at flat extrapolation works
+    assert point_elasticity_at(linear_ladder, "100") == Decimal(-1)
+    assert linear_ladder.quantity_at("200") == Decimal(200)
+    assert linear_ladder.quantity_at("10") == Decimal(800)
+    assert point_elasticity_at(linear_ladder, "200") == Decimal(0)
+
+    # Inelastic ladder where no interior |E| = 1 point exists -> boundary=True at P_max=100
+    inelastic_ladder = DemandLadder.from_levels(
+        [
+            {"price": "100", "quantity": "950"},
+            {"price": "90", "quantity": "970"},
+            {"price": "80", "quantity": "990"},
+        ],
+        cumulative=True,
+    )
+    rev_bnd = revenue_max_price(inelastic_ladder)
+    assert rev_bnd.boundary is True
+    assert rev_bnd.price == Decimal(100)
+    assert rev_bnd.revenue == Decimal(95000)
+
+
+def test_yield_based_ladder_conversion_and_implied_cutoff_yield(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """Yield bids convert via engine price(); auction cutoff clean price round-trips to yield."""
+    ts = _sample_bond()
+    settlement = date(2026, 3, 15)
+    yield_levels = [
+        {"yield": "0.070", "quantity": "300"},
+        {"yield": "0.075", "quantity": "400"},
+        {"yield": "0.080", "quantity": "500"},
+    ]
+    ladder = DemandLadder.from_levels(
+        yield_levels,
+        cumulative=False,
+        term_sheet=ts,
+        settlement=settlement,
+        calendar=weekends_only_calendar,
+    )
+    assert len(ladder.points) == 3
+    # Lowest yield (7.0%) -> highest price -> smallest cumulative demand (300)
+    p_70 = price_bond(
+        PriceRequest(term_sheet=ts, settlement=settlement, yield_=D("0.070")),
+        weekends_only_calendar,
+    )
+    p_75 = price_bond(
+        PriceRequest(term_sheet=ts, settlement=settlement, yield_=D("0.075")),
+        weekends_only_calendar,
+    )
+    assert ladder.points[0].price == p_70.clean
+    assert ladder.points[0].quantity == Decimal(300)
+    assert ladder.points[1].price == p_75.clean
+    assert ladder.points[1].quantity == Decimal(700)
+
+    # Round-trip cutoff clean price back to implied cutoff yield
+    cutoff_y = implied_cutoff_yield(ts, settlement, ladder.points[1].price, calendar=weekends_only_calendar)
+    assert_dec_close(cutoff_y, "0.075", tol="1e-10")
+
+    # Bond's own price-yield elasticity == -D_mod * y
+    assert p_75.price_yield_elasticity == price_yield_elasticity(p_75.modified, D("0.075"))
+
+
+def test_five_bid_auction_hand_verified_uniform_and_discriminatory() -> None:
+    """Hand-verified 5-bid auction clearing (size=1000, lot=1) with pro-rata at margin."""
+    bids = [
+        Bid("B5", D("99.50"), D("350")),
+        Bid("B3", D("100.00"), D("200")),
+        Bid("B1", D("101.00"), D("300")),
+        Bid("B4", D("100.00"), D("250")),
+        Bid("B2", D("100.50"), D("400")),
+    ]
+    u_res = clear_uniform_price(bids, "1000", lot="1")
+    assert u_res.fully_subscribed is True
+    assert u_res.undersubscribed is False
+    assert u_res.cutoff_price == D("100.00")
+    assert u_res.weighted_average_price == D("100.00")
+    assert u_res.total_allocated == Decimal(1000)
+    assert u_res.total_demand == Decimal(1500)
+    assert u_res.bid_to_cover == Decimal("1.5")
+
+    by_bidder = {a.bidder_id: a.allocated_quantity for a in u_res.allocations}
+    assert by_bidder == {
+        "B1": Decimal(300),
+        "B2": Decimal(400),
+        "B3": Decimal(133),
+        "B4": Decimal(167),
+        "B5": Decimal(0),
+    }
+
+    d_res = clear_discriminatory(bids, "1000", lot="1")
+    assert d_res.cutoff_price == D("100.00")
+    assert d_res.weighted_average_price == D("100.50")
+    assert d_res.total_allocated == Decimal(1000)
+
+
+def test_E19_undersubscribed_auction() -> None:
+    """E-19: Undersubscribed auction fills all bids, sets lowest bid as cutoff, flags properly."""
+    bids = [
+        Bid("B1", D("101"), D("200")),
+        Bid("B2", D("99.5"), D("300")),
+    ]
+    res = clear_uniform_price(bids, "1000")
+    assert res.fully_subscribed is False
+    assert res.undersubscribed is True
+    assert res.cutoff_price == D("99.5")
+    assert res.total_allocated == Decimal(500)
+    assert res.bid_to_cover == Decimal("0.5")
+    assert all(a.allocated_quantity == a.bid_quantity for a in res.allocations)
+
+
+def test_E19_E22_I14_edge_cases_and_error_handling() -> None:
+    """E-19/E-22/I-14: Ties, zero quantities, single point, non-monotone, malformed inputs."""
+    # Per-level: equal prices merged by sum, zero-quantity levels dropped & counted
+    merged = DemandLadder.from_levels(
+        [
+            {"price": "100", "quantity": "100"},
+            {"price": "100", "quantity": "150"},
+            {"price": "99", "quantity": "0"},
+            {"price": "98", "quantity": "200"},
+        ],
+        cumulative=False,
+    )
+    assert merged.dropped == 1
+    assert merged.points == (
+        DemandPoint(D("100"), D("250")),
+        DemandPoint(D("98"), D("450")),
+    )
+
+    # Cumulative: exact duplicate rows deduped; conflicting duplicate prices raise
+    deduped = DemandLadder.from_levels(
+        [
+            {"price": "100", "quantity": "250"},
+            {"price": "100", "quantity": "250"},
+            {"price": "98", "quantity": "450"},
+        ],
+        cumulative=True,
+    )
+    assert len(deduped.points) == 2
+
+    with pytest.raises(DemandCurveError) as exc_conflict:
+        DemandLadder.from_levels(
+            [
+                {"price": "100", "quantity": "250"},
+                {"price": "100", "quantity": "300"},
+            ],
+            cumulative=True,
+        )
+    assert exc_conflict.value.code == "DEMAND_CONFLICTING_DUPLICATE_PRICE"
+
+    # Non-monotone cumulative demand raises NON_MONOTONE_CUMULATIVE
+    with pytest.raises(DemandCurveError) as exc_nonmono:
+        DemandLadder.from_levels(
+            [
+                {"price": "100", "quantity": "500"},
+                {"price": "99", "quantity": "400"},
+            ],
+            cumulative=True,
+        )
+    assert exc_nonmono.value.code == "NON_MONOTONE_CUMULATIVE"
+
+    # Single point raises on arc_elasticity, loglog_elasticity, and revenue_max_price
+    single = DemandLadder.from_levels([{"price": "100", "quantity": "500"}], cumulative=True)
+    for fn in (arc_elasticity, loglog_elasticity, revenue_max_price):
+        with pytest.raises(DemandCurveError) as exc_few:
+            fn(single)
+        assert exc_few.value.code == "DEMAND_TOO_FEW_POINTS"
+
+    # Zero quantity in cumulative ladder fails log-log (ln 0 forbidden)
+    with_zero = DemandLadder.from_levels(
+        [
+            {"price": "102", "quantity": "0"},
+            {"price": "100", "quantity": "200"},
+            {"price": "98", "quantity": "500"},
+        ],
+        cumulative=True,
+    )
+    with pytest.raises(DemandCurveError) as exc_log0:
+        loglog_elasticity(with_zero)
+    assert exc_log0.value.code == "DEMAND_NON_POSITIVE_LOG_INPUT"
+
+    # All-zero per-level ladder raises
+    with pytest.raises(DemandCurveError) as exc_all0:
+        DemandLadder.from_levels(
+            [{"price": "100", "quantity": "0"}, {"price": "99", "quantity": "0"}],
+            cumulative=False,
+        )
+    assert exc_all0.value.code == "DEMAND_ZERO_TOTAL_QUANTITY"
+
+    # E-22: non-positive price, negative quantity, float, extra keys, missing yield context
+    with pytest.raises(DemandCurveError):
+        DemandLadder.from_levels([{"price": "0", "quantity": "100"}])
+    with pytest.raises(DemandCurveError):
+        DemandLadder.from_levels([{"price": "100", "quantity": "-10"}])
+    with pytest.raises(DemandCurveError):
+        DemandLadder.from_levels([{"price": 100.0, "quantity": "100"}])
+    with pytest.raises(DemandCurveError):
+        DemandLadder.from_levels([{"price": "100", "quantity": "100", "extra": "x"}])
+    with pytest.raises(DemandCurveError) as exc_ctx:
+        DemandLadder.from_levels([{"yield": "0.07", "quantity": "100"}])
+    assert exc_ctx.value.code == "DEMAND_MISSING_YIELD_CONTEXT"
+
+
+@settings(derandomize=True, max_examples=100)
+@given(
+    raw_levels=st.lists(
+        st.tuples(
+            st.integers(min_value=5000, max_value=15000),  # price in cents
+            st.integers(min_value=1, max_value=10000),     # positive quantity
+        ),
+        min_size=2,
+        max_size=12,
+    ),
+)
+def test_I12_property_monotone_ladder_non_positive_arc_elasticity(
+    raw_levels: list[tuple[int, int]],
+) -> None:
+    """I-12: Any normalized per-level demand ladder with >= 2 prices has all arc elasticities <= 0."""
+    levels = [
+        {"price": str(Decimal(p_cents) / Decimal(100)), "quantity": str(q)}
+        for p_cents, q in raw_levels
+    ]
+    ladder = DemandLadder.from_levels(levels, cumulative=False)
+    if len(ladder.points) < 2:
+        return
+    arcs = arc_elasticity(ladder)
+    assert all(e <= Decimal(0) for e in arcs)
+
+
+@settings(derandomize=True, max_examples=100)
+@given(
+    raw_bids=st.lists(
+        st.tuples(
+            st.integers(min_value=9000, max_value=11000),  # price in cents
+            st.integers(min_value=1, max_value=500),       # quantity
+        ),
+        min_size=1,
+        max_size=15,
+    ),
+    size=st.integers(min_value=1, max_value=2000),
+    shuffle_seed=st.integers(min_value=0, max_value=100000),
+)
+def test_I12_property_auction_conservation_priority_and_permutation_invariance(
+    raw_bids: list[tuple[int, int]],
+    size: int,
+    shuffle_seed: int,
+) -> None:
+    """I-12: Exact allocation conservation, price priority, cap bounds, and shuffle invariance."""
+    bids = [
+        Bid(
+            bidder_id=f"BIDDER-{idx:02d}",
+            price=Decimal(p_cents) / Decimal(100),
+            quantity=Decimal(qty),
+        )
+        for idx, (p_cents, qty) in enumerate(raw_bids)
+    ]
+    res = clear_uniform_price(bids, Decimal(size), lot=Decimal(1))
+
+    total_demand = sum((b.quantity for b in bids), Decimal(0))
+    total_alloc = sum((a.allocated_quantity for a in res.allocations), Decimal(0))
+    assert total_alloc == res.total_allocated
+
+    if total_demand >= Decimal(size):
+        assert res.fully_subscribed is True
+        assert res.undersubscribed is False
+        assert total_alloc == Decimal(size)
+    else:
+        assert res.fully_subscribed is False
+        assert res.undersubscribed is True
+        assert total_alloc == total_demand
+
+    for alloc in res.allocations:
+        assert Decimal(0) <= alloc.allocated_quantity <= alloc.bid_quantity
+        if alloc.bid_price > res.cutoff_price:
+            assert alloc.allocated_quantity == alloc.bid_quantity
+        if alloc.bid_price < res.cutoff_price:
+            assert alloc.allocated_quantity == Decimal(0)
+        if alloc.allocated_quantity == alloc.bid_quantity and res.fully_subscribed:
+            assert res.cutoff_price <= alloc.bid_price
+
+    # Permutation invariance: shuffling input order yields identical result
+    shuffled = list(bids)
+    random.Random(shuffle_seed).shuffle(shuffled)
+    res_shuffled = clear_uniform_price(shuffled, Decimal(size), lot=Decimal(1))
+    assert res_shuffled == res

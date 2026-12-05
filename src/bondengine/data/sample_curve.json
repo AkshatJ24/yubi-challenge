@@ -1,0 +1,23 @@
+{
+  "_comment": "SYNTHETIC INR-style continuously compounded zero curve for deterministic testing and demo runs only; NOT real market data.",
+  "name": "SYNTHETIC_INR_ZERO_20261207",
+  "valuation_date": "2026-12-07",
+  "interpolation": "LOG_LINEAR_DF",
+  "day_count": "ACT_365F",
+  "pillars": [
+    {"label": "3M", "tenor_years": "0.25", "zero_rate": "0.0635"},
+    {"label": "6M", "tenor_years": "0.5", "zero_rate": "0.0648"},
+    {"label": "1Y", "tenor_years": "1", "zero_rate": "0.0662"},
+    {"label": "2Y", "tenor_years": "2", "zero_rate": "0.0674"},
+    {"label": "3Y", "tenor_years": "3", "zero_rate": "0.0685"},
+    {"label": "4Y", "tenor_years": "4", "zero_rate": "0.0694"},
+    {"label": "5Y", "tenor_years": "5", "zero_rate": "0.0702"},
+    {"label": "7Y", "tenor_years": "7", "zero_rate": "0.0714"},
+    {"label": "10Y", "tenor_years": "10", "zero_rate": "0.0725"},
+    {"label": "12Y", "tenor_years": "12", "zero_rate": "0.0731"},
+    {"label": "15Y", "tenor_years": "15", "zero_rate": "0.0736"},
+    {"label": "20Y", "tenor_years": "20", "zero_rate": "0.0740"},
+    {"label": "25Y", "tenor_years": "25", "zero_rate": "0.0742"},
+    {"label": "30Y", "tenor_years": "30", "zero_rate": "0.0743"}
+  ]
+}

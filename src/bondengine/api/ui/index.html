@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BondEngine — High-Precision Fixed-Income Workbench</title>
+  <style>
+    :root {
+      --bg: #0f172a; --panel: #1e293b; --border: #334155;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+      --ok: #34d399; --err: #f87171; --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.45;
+    }
+    header {
+      padding: 1rem 1.5rem; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; font-weight: 600; }
+    header span { font-size: 0.85rem; color: var(--muted); font-family: ui-monospace, monospace; }
+    main {
+      display: grid; grid-template-columns: 360px 1fr; gap: 1rem;
+      padding: 1rem 1.5rem; max-width: 1440px; margin: 0 auto;
+    }
+    @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 8px; padding: 1rem; margin-bottom: 1rem;
+    }
+    .card h2 { margin: 0 0 0.75rem; font-size: 0.95rem; color: var(--accent); }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    label { display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 0.2rem; }
+    input, select, textarea {
+      width: 100%; padding: 0.45rem 0.55rem; border-radius: 5px;
+      border: 1px solid var(--border); background: #0b1220; color: var(--text);
+      font-family: ui-monospace, monospace; font-size: 0.82rem;
+    }
+    textarea { min-height: 110px; resize: vertical; }
+    button {
+      background: var(--accent); color: #0b1220; border: none; border-radius: 5px;
+      padding: 0.55rem 0.9rem; font-weight: 600; cursor: pointer; margin-top: 0.75rem;
+    }
+    button:hover { opacity: 0.9; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 0.6rem; }
+    .kpi {
+      background: #0b1220; border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem;
+    }
+    .kpi .k { font-size: 0.72rem; color: var(--muted); }
+    .kpi .v { font-family: ui-monospace, monospace; font-size: 0.95rem; margin-top: 0.15rem; }
+    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, monospace; font-size: 0.78rem; }
+    th, td { padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .err { color: var(--err); font-family: ui-monospace, monospace; font-size: 0.82rem; margin-top: 0.5rem; }
+    .hash { font-family: ui-monospace, monospace; font-size: 0.74rem; color: var(--muted); word-break: break-all; margin-top: 0.5rem; }
+    canvas { width: 100%; height: 260px; background: #0b1220; border: 1px solid var(--border); border-radius: 6px; display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>BondEngine — Deterministic Fixed-Income Workbench</h1>
+    <span id="health">connecting...</span>
+  </header>
+  <main>
+    <section>
+      <div class="card">
+        <h2>Bond Term Sheet &amp; Market Input</h2>
+        <div class="grid2">
+          <div><label>ID</label><input id="id" value="IN-CORP-001" /></div>
+          <div><label>Face</label><input id="face" value="100" /></div>
+          <div><label>Issue Date</label><input id="issue_date" type="date" value="2024-03-15" /></div>
+          <div><label>Maturity Date</label><input id="maturity_date" type="date" value="2029-03-15" /></div>
+          <div><label>Coupon Rate (dec)</label><input id="coupon_rate" value="0.0825" /></div>
+          <div><label>Frequency</label>
+            <select id="frequency">
+              <option value="2" selected>2 (Semiannual)</option>
+              <option value="1">1 (Annual)</option>
+              <option value="4">4 (Quarterly)</option>
+              <option value="12">12 (Monthly)</option>
+              <option value="0">0 (Zero Coupon)</option>
+            </select>
+          </div>
+          <div><label>Day Count</label><select id="day_count"></select></div>
+          <div><label>BDC</label><select id="bdc"></select></div>
+          <div><label>Stub</label><select id="stub"></select></div>
+          <div><label>Yield Mode</label><select id="yield_convention"></select></div>
+          <div><label>Settlement Date</label><input id="settlement" type="date" value="2026-12-07" /></div>
+          <div><label>Input Type</label>
+            <select id="input_mode">
+              <option value="yield">Yield (decimal)</option>
+              <option value="clean_price">Clean Price</option>
+              <option value="dirty_price">Dirty Price</option>
+            </select>
+          </div>
+          <div><label>Input Value</label><input id="input_value" value="0.0790" /></div>
+          <div><label>Record Date Days</label><input id="record_date_days" type="number" value="0" min="0" /></div>
+        </div>
+        <button id="btnPrice" type="button">Price Bond</button>
+        <div id="priceError" class="err"></div>
+      </div>
+
+      <div class="card">
+        <h2>Primary-Market Demand &amp; Auction</h2>
+        <label>Bids CSV (bidder_id,price,quantity per line)</label>
+        <textarea id="bidsCsv">BANK-01,101.00,120
+INS-01,100.75,180
+MF-01,100.50,240
+BANK-02,100.25,280
+PD-01,100.00,320
+PF-01,99.75,380
+INS-02,99.50,450</textarea>
+        <div class="grid2" style="margin-top:0.5rem;">
+          <div><label>Target Issue Size</label><input id="auctionSize" value="1000" /></div>
+          <div><label>Auction Type</label>
+            <select id="auctionType">
+              <option value="false">Uniform Price</option>
+              <option value="true">Discriminatory</option>
+            </select>
+          </div>
+        </div>
+        <button id="btnDemand" type="button">Run Elasticity &amp; Auction</button>
+        <div id="demandError" class="err"></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="card">
+        <h2>Valuation &amp; Risk Panel (per 100 Face)</h2>
+        <div class="kpis" id="riskKpis"></div>
+        <div class="hash" id="resultHash"></div>
+      </div>
+
+      <div class="card">
+        <h2>Future Cash Flows</h2>
+        <div style="overflow-x:auto; max-height:240px;">
+          <table>
+            <thead>
+              <tr><th>Pay Date</th><th>Accrual</th><th>Coupon</th><th>Principal</th><th>Premium</th><th>Total</th></tr>
+            </thead>
+            <tbody id="cfBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Demand Curve, Elasticity Overlay &amp; Auction Cut-Off</h2>
+        <canvas id="demandCanvas" width="840" height="260"></canvas>
+        <div class="kpis" id="demandKpis" style="margin-top:0.75rem;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const fillSelect = (el, values, def) => {
+      el.innerHTML = values.map((v) => `<option value="${v}"${v === def ? " selected" : ""}>${v}</option>`).join("");
+    };
+    const renderKpis = (el, pairs) => {
+      el.innerHTML = pairs.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+    };
+
+    async function init() {
+      try {
+        const [h, c] = await Promise.all([fetch("/health").then((r) => r.json()), fetch("/conventions").then((r) => r.json())]);
+        $("health").textContent = `status: ${h.status} | v${h.version}`;
+        fillSelect($("day_count"), c.day_counts, "ACT_ACT_ICMA");
+        fillSelect($("bdc"), c.business_day_conventions, "MODIFIED_FOLLOWING");
+        fillSelect($("stub"), c.stubs, "SHORT_FRONT");
+        fillSelect($("yield_convention"), c.yield_conventions, "PERIODIC");
+        await runPrice();
+        await runDemand();
+      } catch (e) {
+        $("health").textContent = `offline: ${e.message}`;
+      }
+    }
+
+    async function runPrice() {
+      $("priceError").textContent = "";
+      const payload = {
+        term_sheet: {
+          id: $("id").value.trim(),
+          face: $("face").value.trim(),
+          issue_date: $("issue_date").value,
+          maturity_date: $("maturity_date").value,
+          coupon_rate: $("coupon_rate").value.trim(),
+          frequency: Number($("frequency").value),
+          day_count: $("day_count").value,
+          bdc: $("bdc").value,
+          stub: $("stub").value,
+          yield_convention: $("yield_convention").value,
+          record_date_days: Number($("record_date_days").value || 0),
+        },
+        settlement: $("settlement").value,
+        [$("input_mode").value]: $("input_value").value.trim(),
+      };
+      const resp = await fetch("/price", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        $("priceError").textContent = `${data.error?.code || resp.status}: ${data.error?.message || "request failed"}`;
+        return;
+      }
+      const f = (s) => Number(s).toFixed(6);
+      renderKpis($("riskKpis"), [
+        ["Clean Price", f(data.clean)],
+        ["Dirty Price", f(data.dirty)],
+        ["Accrued", f(data.accrued)],
+        ["YTM", f(data.ytm)],
+        ["Macaulay Dur", f(data.macaulay)],
+        ["Modified Dur", f(data.modified)],
+        ["Convexity", f(data.convexity)],
+        ["DV01", f(data.dv01)],
+        ["Eps (P, y)", f(data.price_yield_elasticity)],
+        ["Solver Iters", String(data.solver_iterations)],
+      ]);
+      $("resultHash").textContent = `SHA-256 result_hash: ${data.result_hash}`;
+      $("cfBody").innerHTML = (data.cashflows || []).map((cf) =>
+        `<tr><td>${cf.pay_date}${cf.is_ex_coupon ? " (ex)" : ""}</td>` +
+        `<td>${cf.accrual_start}..${cf.accrual_end}</td>` +
+        `<td>${Number(cf.coupon).toFixed(4)}</td>` +
+        `<td>${Number(cf.principal).toFixed(4)}</td>` +
+        `<td>${Number(cf.redemption_premium).toFixed(4)}</td>` +
+        `<td>${Number(cf.total).toFixed(4)}</td></tr>`
+      ).join("");
+    }
+
+    function drawDemand(ladder, cutoffPrice, revMaxPrice) {
+      const cv = $("demandCanvas");
+      const ctx = cv.getContext("2d");
+      const W = cv.width, H = cv.height, pad = 42;
+      ctx.clearRect(0, 0, W, H);
+      if (!ladder || ladder.length < 2) return;
+
+      const pts = ladder.map((p) => ({ p: Number(p.price), q: Number(p.quantity) }));
+      const minP = Math.min(...pts.map((x) => x.p));
+      const maxP = Math.max(...pts.map((x) => x.p));
+      const maxQ = Math.max(...pts.map((x) => x.q)) * 1.08;
+      const sx = (p) => pad + ((p - minP) / Math.max(maxP - minP, 1e-9)) * (W - 2 * pad);
+      const sy = (q) => H - pad - (q / Math.max(maxQ, 1e-9)) * (H - 2 * pad);
+
+      ctx.strokeStyle = "#334155"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(pad, pad / 2); ctx.lineTo(pad, H - pad); ctx.lineTo(W - pad / 2, H - pad); ctx.stroke();
+
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      pts.forEach((pt, i) => { i === 0 ? ctx.moveTo(sx(pt.p), sy(pt.q)) : ctx.lineTo(sx(pt.p), sy(pt.q)); });
+      ctx.stroke();
+
+      ctx.fillStyle = "#38bdf8";
+      pts.forEach((pt) => { ctx.beginPath(); ctx.arc(sx(pt.p), sy(pt.q), 3.5, 0, Math.PI * 2); ctx.fill(); });
+
+      const drawMarker = (px, color, label) => {
+        if (!Number.isFinite(px)) return;
+        const x = sx(px);
+        ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = color; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.moveTo(x, pad / 2); ctx.lineTo(x, H - pad); ctx.stroke();
+        ctx.fillStyle = color; ctx.font = "12px ui-monospace, monospace";
+        ctx.fillText(label, Math.min(x + 5, W - 150), pad + 12);
+        ctx.restore();
+      };
+      drawMarker(Number(cutoffPrice), "#34d399", `Cutoff ${Number(cutoffPrice).toFixed(2)}`);
+      drawMarker(Number(revMaxPrice), "#fbbf24", `RevMax ${Number(revMaxPrice).toFixed(2)}`);
+
+      ctx.fillStyle = "#94a3b8"; ctx.font = "11px ui-monospace, monospace";
+      ctx.fillText(`Price [${minP.toFixed(2)} .. ${maxP.toFixed(2)}]`, W / 2 - 60, H - 12);
+      ctx.fillText(`Cum Q (max ${maxQ.toFixed(0)})`, 8, 16);
+    }
+
+    async function runDemand() {
+      $("demandError").textContent = "";
+      const rows = $("bidsCsv").value.trim().split(/\n+/).map((line) => {
+        const [bidder_id, price, quantity] = line.split(",").map((s) => s.trim());
+        return { bidder_id, price, quantity };
+      });
+      const [eResp, aResp] = await Promise.all([
+        fetch("/elasticity", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ levels: rows.map((r) => ({ price: r.price, quantity: r.quantity })), cumulative: false }),
+        }),
+        fetch("/auction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            bids: rows,
+            size: $("auctionSize").value.trim(),
+            discriminatory: $("auctionType").value === "true",
+          }),
+        }),
+      ]);
+      const [eData, aData] = await Promise.all([eResp.json(), aResp.json()]);
+      if (!eResp.ok || !aResp.ok) {
+        const err = !eResp.ok ? eData.error : aData.error;
+        $("demandError").textContent = `${err?.code || "ERROR"}: ${err?.message || "request failed"}`;
+        return;
+      }
+      renderKpis($("demandKpis"), [
+        ["Log-Log Epsilon", eData.loglog_elasticity ? Number(eData.loglog_elasticity.epsilon).toFixed(4) : "n/a"],
+        ["OLS R^2", eData.loglog_elasticity ? Number(eData.loglog_elasticity.r_squared).toFixed(4) : "n/a"],
+        ["Rev-Max Price", Number(eData.revenue_max.price).toFixed(4)],
+        ["Auction Cutoff", Number(aData.cutoff_price).toFixed(4)],
+        ["Bid-to-Cover", `${Number(aData.bid_to_cover).toFixed(2)}x`],
+        ["Allocated", Number(aData.total_allocated).toFixed(2)],
+      ]);
+      drawDemand(eData.cumulative_ladder, aData.cutoff_price, eData.revenue_max.price);
+    }
+
+    $("btnPrice").addEventListener("click", runPrice);
+    $("btnDemand").addEventListener("click", runDemand);
+    init();
+  </script>
+</body>
+</html>

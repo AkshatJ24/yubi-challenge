@@ -1,0 +1,238 @@
+{
+  "_comment": "SYNTHETIC 12-bond sample portfolio covering all core conventions, stubs, amortization, step-up, zero-coupon, negative yield, ex-coupon, and holiday month-crossing.",
+  "settlement": "2026-12-07",
+  "instruments": [
+    {
+      "description": "US Treasury-style 10Y semiannual ACT/ACT ICMA with EOM",
+      "term_sheet": {
+        "id": "US-UST-10Y",
+        "face": "100",
+        "issue_date": "2024-05-15",
+        "maturity_date": "2034-05-15",
+        "coupon_rate": "0.04375",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "FOLLOWING",
+        "eom": true,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0455"
+    },
+    {
+      "description": "US Corporate 5Y semiannual 30/360 US",
+      "term_sheet": {
+        "id": "US-CORP-5Y",
+        "face": "100",
+        "issue_date": "2024-03-15",
+        "maturity_date": "2029-03-15",
+        "coupon_rate": "0.0575",
+        "frequency": 2,
+        "day_count": "THIRTY_360_US",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0615"
+    },
+    {
+      "description": "Indian corporate ACT/365F annual with step-up coupon schedule",
+      "term_sheet": {
+        "id": "IN-CORP-STEPUP",
+        "face": "100",
+        "issue_date": "2024-06-15",
+        "maturity_date": "2030-06-15",
+        "coupon_rate": "0.0825",
+        "frequency": 1,
+        "day_count": "ACT_365F",
+        "bdc": "MODIFIED_FOLLOWING",
+        "calendar": "IN_SAMPLE",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "coupon_schedule": [
+          {"from": "2026-06-15", "rate": "0.0875"},
+          {"from": "2028-06-15", "rate": "0.0925"}
+        ],
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0890"
+    },
+    {
+      "description": "Amortizing bond with three unequal principal steps conserving par face",
+      "term_sheet": {
+        "id": "IN-AMORT-UNEQUAL",
+        "face": "1000",
+        "issue_date": "2025-03-15",
+        "maturity_date": "2029-03-15",
+        "coupon_rate": "0.085",
+        "frequency": 2,
+        "day_count": "ACT_365F",
+        "bdc": "MODIFIED_FOLLOWING",
+        "calendar": "IN_SAMPLE",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "amortization": [
+          {"date": "2027-03-15", "pct_of_original": "20"},
+          {"date": "2028-03-15", "pct_of_original": "30"},
+          {"date": "2028-09-15", "pct_of_original": "25"}
+        ],
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0810"
+    },
+    {
+      "description": "Zero-coupon bond (frequency=0, ANNUAL ACT/365F pricing)",
+      "term_sheet": {
+        "id": "ZERO-COUPON-5Y",
+        "face": "100",
+        "issue_date": "2024-12-07",
+        "maturity_date": "2031-12-07",
+        "coupon_rate": "0",
+        "frequency": 0,
+        "day_count": "ACT_365F",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "100",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0720"
+    },
+    {
+      "description": "Long-front stub ACT/ACT ICMA Rule 251 bond",
+      "term_sheet": {
+        "id": "LONG-FRONT-STUB",
+        "face": "100",
+        "issue_date": "2024-01-10",
+        "maturity_date": "2028-03-15",
+        "coupon_rate": "0.068",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": false,
+        "stub": "LONG_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0650"
+    },
+    {
+      "description": "Leap-day issued EOM February maturity bond",
+      "term_sheet": {
+        "id": "EOM-FEB-MATURITY",
+        "face": "100",
+        "issue_date": "2024-02-29",
+        "maturity_date": "2029-02-28",
+        "coupon_rate": "0.0625",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": true,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0600"
+    },
+    {
+      "description": "Negative-yield EUR Government-style annual bond",
+      "term_sheet": {
+        "id": "NEG-YIELD-EUR",
+        "face": "100",
+        "issue_date": "2024-05-15",
+        "maturity_date": "2030-05-15",
+        "coupon_rate": "0.005",
+        "frequency": 1,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "FOLLOWING",
+        "eom": true,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "-0.0035"
+    },
+    {
+      "description": "Ex-coupon settlement inside 15-day record-date window (negative accrued)",
+      "term_sheet": {
+        "id": "EX-COUPON-RECORD",
+        "face": "100",
+        "issue_date": "2024-12-15",
+        "maturity_date": "2029-12-15",
+        "coupon_rate": "0.075",
+        "frequency": 2,
+        "day_count": "ACT_ACT_ICMA",
+        "bdc": "UNADJUSTED",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "record_date_days": 15,
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0710"
+    },
+    {
+      "description": "Month-end payment date on Sunday + Friday holiday triggering MODIFIED_FOLLOWING rollback",
+      "term_sheet": {
+        "id": "HOLIDAY-MF-CROSS",
+        "face": "100",
+        "issue_date": "2025-07-31",
+        "maturity_date": "2028-07-31",
+        "coupon_rate": "0.078",
+        "frequency": 2,
+        "day_count": "ACT_365F",
+        "bdc": "MODIFIED_FOLLOWING",
+        "calendar": "IN_SAMPLE",
+        "eom": true,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0745"
+    },
+    {
+      "description": "Indian G-Sec style 10Y 30E/360 semiannual bond priced from clean price",
+      "term_sheet": {
+        "id": "IN-GSEC-10Y",
+        "face": "100",
+        "issue_date": "2024-06-15",
+        "maturity_date": "2034-06-15",
+        "coupon_rate": "0.0718",
+        "frequency": 2,
+        "day_count": "THIRTY_E_360",
+        "bdc": "MODIFIED_FOLLOWING",
+        "calendar": "IN_SAMPLE",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "yield_convention": "PERIODIC"
+      },
+      "settlement": "2026-12-07",
+      "clean_price": "101.25"
+    },
+    {
+      "description": "Quarterly ACT/360 bond with 102 redemption and continuous yield compounding",
+      "term_sheet": {
+        "id": "QUARTERLY-ACT360-PREM",
+        "face": "100",
+        "issue_date": "2025-03-15",
+        "maturity_date": "2029-03-15",
+        "coupon_rate": "0.064",
+        "frequency": 4,
+        "day_count": "ACT_360",
+        "bdc": "MODIFIED_FOLLOWING",
+        "eom": false,
+        "stub": "SHORT_FRONT",
+        "redemption": "102",
+        "yield_convention": "CONTINUOUS"
+      },
+      "settlement": "2026-12-07",
+      "yield": "0.0660"
+    }
+  ]
+}
