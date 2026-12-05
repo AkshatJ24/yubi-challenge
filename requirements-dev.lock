@@ -4,7 +4,6 @@ anyio==4.16.0
 ast_serialize==0.13.1
 certifi==2026.11.20
 click==8.5.1
-colorama==0.4.6
 coverage==7.18.0
 fastapi==0.165.1
 h11==0.16.0
