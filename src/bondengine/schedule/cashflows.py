@@ -69,75 +69,123 @@ def _step_months_clamped(d: date, months: int, anchor_day: int, use_eom: bool) -
     return date(new_year, new_month, day)
 
 
+def _icma_notional_periods(
+    ts: TermSheet,
+    u_start: date,
+    u_end: date,
+    is_back: bool,
+) -> list[tuple[date, date]]:
+    """Return ordered ICMA Rule 251 notional quasi-coupon periods covering ``[u_start, u_end]``.
+
+    Front stubs step backward from ``u_end`` on the regular grid anchor
+    (``first_coupon_date`` or ``maturity_date``); back stubs step forward from
+    ``u_start`` on the regular grid anchor (``first_coupon_date`` or ``issue_date``).
+    """
+    step_months = 12 // ts.frequency
+    intervals: list[tuple[date, date]] = []
+    k = 0
+
+    if is_back:
+        grid_anchor = ts.first_coupon_date if ts.first_coupon_date is not None else ts.issue_date
+        anchor_day = grid_anchor.day
+        use_eom = ts.eom and _is_month_end(grid_anchor)
+        q_curr = u_start
+        while q_curr < u_end:
+            k += 1
+            q_next = _step_months_clamped(u_start, k * step_months, anchor_day, use_eom)
+            intervals.append((q_curr, q_next))
+            q_curr = q_next
+        return intervals
+
+    grid_anchor = ts.first_coupon_date if ts.first_coupon_date is not None else ts.maturity_date
+    anchor_day = grid_anchor.day
+    use_eom = ts.eom and _is_month_end(grid_anchor)
+    q_curr = u_end
+    while q_curr > u_start:
+        k += 1
+        q_prev = _step_months_clamped(u_end, -k * step_months, anchor_day, use_eom)
+        intervals.append((q_prev, q_curr))
+        q_curr = q_prev
+    return intervals
+
+
+def icma_year_fraction_in_period(
+    ts: TermSheet,
+    period: Period,
+    d1: date,
+    d2: date,
+) -> Decimal:
+    """Compute ICMA Rule 251 year fraction for ``[d1, d2]`` inside ``period``.
+
+    Convention source: ICMA Rule 251 (quasi-coupon notional period decomposition).
+    Uses unadjusted period boundaries (falling back to ``accrual_start`` /
+    ``accrual_end`` when ``None``) so ``adjust_accrual=True`` never shifts the
+    regular quasi-coupon grid. Satisfies:
+    - ``icma_year_fraction_in_period(ts, p, u_start, u_end) == _icma_period_year_fraction(ts, p)``
+    - Additivity: ``Y(a, b) + Y(b, c) == Y(a, c)`` for ``u_start <= a <= b <= c <= u_end``.
+    """
+    freq = ts.frequency
+    if isinstance(freq, bool) or freq <= 0:
+        raise InvalidTermSheet(
+            f"ACT_ACT_ICMA requires frequency > 0, got {freq!r}",
+            code="ICMA_REQUIRES_FREQUENCY",
+        )
+    if d2 < d1:
+        raise InvalidTermSheet(
+            f"End date {d2.isoformat()} precedes start date {d1.isoformat()}",
+            code="REVERSED_DATE_RANGE",
+        )
+
+    u_start = (
+        period.unadjusted_start if period.unadjusted_start is not None else period.accrual_start
+    )
+    u_end = period.unadjusted_end if period.unadjusted_end is not None else period.accrual_end
+    if u_end <= u_start:
+        raise InvalidTermSheet(
+            f"Invalid period bounds: {u_start.isoformat()} -> {u_end.isoformat()}",
+            code="INVALID_ACCRUAL_PERIOD",
+        )
+    if d1 < u_start or d2 > u_end:
+        raise InvalidTermSheet(
+            f"Sub-interval [{d1.isoformat()}, {d2.isoformat()}] falls outside period "
+            f"[{u_start.isoformat()}, {u_end.isoformat()}]",
+            code="ACCRUAL_DATE_OUT_OF_PERIOD",
+        )
+    if d1 == d2:
+        return _ZERO
+
+    with engine_context():
+        freq_dec = Decimal(freq)
+        if not period.is_stub:
+            if d1 == u_start and d2 == u_end:
+                return _ONE / freq_dec
+            return Decimal((d2 - d1).days) / (freq_dec * Decimal((u_end - u_start).days))
+
+        is_back = period.stub_type in (Stub.SHORT_BACK, Stub.LONG_BACK)
+        total = _ZERO
+        for q_lo, q_hi in _icma_notional_periods(ts, u_start, u_end, is_back):
+            lo = d1 if d1 > q_lo else q_lo
+            hi = d2 if d2 < q_hi else q_hi
+            if hi > lo:
+                if lo == q_lo and hi == q_hi:
+                    total += _ONE / freq_dec
+                else:
+                    num = Decimal((hi - lo).days)
+                    den = freq_dec * Decimal((q_hi - q_lo).days)
+                    total += num / den
+        return total
+
+
 def _icma_period_year_fraction(
     ts: TermSheet,
     period: Period,
 ) -> Decimal:
-    """Compute ICMA Rule 251 year fraction for a regular or stub coupon period.
-
-    Uses unadjusted period boundaries (falling back to ``accrual_start`` /
-    ``accrual_end`` when ``None``) so ``adjust_accrual=True`` never shifts the
-    ICMA Rule 251 quasi-coupon grid.
-    """
-    freq = ts.frequency
-    with engine_context():
-        if not period.is_stub:
-            return _ONE / Decimal(freq)
-
-        step_months = 12 // freq
-        start = (
-            period.unadjusted_start
-            if period.unadjusted_start is not None
-            else period.accrual_start
-        )
-        end = (
-            period.unadjusted_end
-            if period.unadjusted_end is not None
-            else period.accrual_end
-        )
-        is_back = period.stub_type in (Stub.SHORT_BACK, Stub.LONG_BACK)
-
-        if is_back:
-            grid_anchor = (
-                ts.first_coupon_date if ts.first_coupon_date is not None else ts.issue_date
-            )
-            anchor_day = grid_anchor.day
-            use_eom = ts.eom and _is_month_end(grid_anchor)
-            total = _ZERO
-            k = 0
-            q_curr = start
-            while q_curr < end:
-                k += 1
-                q_next = _step_months_clamped(start, k * step_months, anchor_day, use_eom)
-                if q_next <= end:
-                    total += _ONE / Decimal(freq)
-                else:
-                    num = Decimal((end - q_curr).days)
-                    den = Decimal(freq) * Decimal((q_next - q_curr).days)
-                    total += num / den
-                q_curr = q_next
-            return total
-
-        # Front stub (short or long): step backward from unadjusted end on regular grid anchor
-        grid_anchor = (
-            ts.first_coupon_date if ts.first_coupon_date is not None else ts.maturity_date
-        )
-        anchor_day = grid_anchor.day
-        use_eom = ts.eom and _is_month_end(grid_anchor)
-        total = _ZERO
-        k = 0
-        q_curr = end
-        while q_curr > start:
-            k += 1
-            q_prev = _step_months_clamped(end, -k * step_months, anchor_day, use_eom)
-            if q_prev >= start:
-                total += _ONE / Decimal(freq)
-            else:
-                num = Decimal((q_curr - start).days)
-                den = Decimal(freq) * Decimal((q_curr - q_prev).days)
-                total += num / den
-            q_curr = q_prev
-        return total
+    """Compute ICMA Rule 251 year fraction for a regular or stub coupon period."""
+    u_start = (
+        period.unadjusted_start if period.unadjusted_start is not None else period.accrual_start
+    )
+    u_end = period.unadjusted_end if period.unadjusted_end is not None else period.accrual_end
+    return icma_year_fraction_in_period(ts, period, u_start, u_end)
 
 def _coupon_rate_for_period(ts: TermSheet, accrual_start: date) -> Decimal:
     """Return the applicable annual coupon rate for a period starting at ``accrual_start``."""

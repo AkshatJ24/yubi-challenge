@@ -32,7 +32,12 @@ from bondengine.core.errors import YieldSolverError
 from bondengine.core.models import CashFlow, Period, PriceResult, TermSheet
 from bondengine.dates.calendars import Calendar
 from bondengine.dates.daycount import accrual_fraction, year_fraction
-from bondengine.schedule.cashflows import cashflows_after, current_period, is_ex_coupon
+from bondengine.schedule.cashflows import (
+    cashflows_after,
+    current_period,
+    icma_year_fraction_in_period,
+    is_ex_coupon,
+)
 from bondengine.schedule.generator import build_schedule
 
 _ZERO = Decimal(0)
@@ -83,7 +88,31 @@ def _clamped_accrual_fraction(
     first_period: Period,
     settlement: date,
 ) -> Decimal:
-    """Compute period-1 accrual fraction clamped to ``[0, 1]``."""
+    """Compute period-1 accrual fraction clamped to ``[0, 1]``.
+
+    - ``ACT_ACT_ICMA`` stubs (ICMA Rule 251): ``a = Y(start, s) / Y(start, end)``
+      using quasi-coupon year fractions on unadjusted period bounds.
+    - Regular periods and non-ICMA conventions: ``accrual_fraction(...)`` unchanged.
+    """
+    if ts.day_count == DayCount.ACT_ACT_ICMA and first_period.is_stub:
+        u_start = (
+            first_period.unadjusted_start
+            if first_period.unadjusted_start is not None
+            else first_period.accrual_start
+        )
+        u_end = (
+            first_period.unadjusted_end
+            if first_period.unadjusted_end is not None
+            else first_period.accrual_end
+        )
+        if settlement <= u_start:
+            return _ZERO
+        if settlement >= u_end:
+            return _ONE
+        yf_accrued = icma_year_fraction_in_period(ts, first_period, u_start, settlement)
+        yf_total = icma_year_fraction_in_period(ts, first_period, u_start, u_end)
+        return yf_accrued / yf_total
+
     if settlement <= first_period.accrual_start:
         return _ZERO
     if settlement >= first_period.accrual_end:
@@ -187,13 +216,85 @@ def accrued_interest(
         return _normalize_zero(coupon_1 * a)
 
 
+def _period_length_in_periods(ts: TermSheet, period: Period) -> Decimal:
+    """Return length of ``period`` in units of regular coupon periods (``1`` if regular)."""
+    if not period.is_stub:
+        return _ONE
+    if ts.day_count == DayCount.ACT_ACT_ICMA:
+        u_start = (
+            period.unadjusted_start if period.unadjusted_start is not None else period.accrual_start
+        )
+        u_end = period.unadjusted_end if period.unadjusted_end is not None else period.accrual_end
+        return Decimal(ts.frequency) * icma_year_fraction_in_period(ts, period, u_start, u_end)
+    yf = year_fraction(
+        ts.day_count,
+        period.accrual_start,
+        period.accrual_end,
+        maturity=ts.maturity_date,
+    )
+    return Decimal(ts.frequency) * yf
+
+
+def _remaining_periodic_weight(
+    ts: TermSheet,
+    first_period: Period,
+    settlement: date,
+) -> Decimal:
+    """Return remaining Period-1 discount weight ``w`` in units of regular coupon periods.
+
+    - Regular periods: ``w = 1 - a`` (exact street/ISMA periodic convention).
+    - Stub periods: ``w = f * YF(settlement, period_end)`` via ICMA Rule 251 quasi-coupon
+      arithmetic for ``ACT_ACT_ICMA`` (on unadjusted bounds) and ``year_fraction`` otherwise.
+    """
+    if not first_period.is_stub:
+        return _ONE - _clamped_accrual_fraction(ts, first_period, settlement)
+
+    if ts.day_count == DayCount.ACT_ACT_ICMA:
+        u_start = (
+            first_period.unadjusted_start
+            if first_period.unadjusted_start is not None
+            else first_period.accrual_start
+        )
+        u_end = (
+            first_period.unadjusted_end
+            if first_period.unadjusted_end is not None
+            else first_period.accrual_end
+        )
+        if settlement >= u_end:
+            return _ZERO
+        eff_start = u_start if settlement <= u_start else settlement
+        yf_rem = icma_year_fraction_in_period(ts, first_period, eff_start, u_end)
+        return Decimal(ts.frequency) * yf_rem
+
+    p_start = first_period.accrual_start
+    p_end = first_period.accrual_end
+    if settlement >= p_end:
+        return _ZERO
+    eff_start = p_start if settlement <= p_start else settlement
+    yf_rem = year_fraction(
+        ts.day_count,
+        eff_start,
+        p_end,
+        maturity=ts.maturity_date,
+    )
+    return Decimal(ts.frequency) * yf_rem
+
+
 def extract_pricing_terms(
     ts: TermSheet,
     schedule: Sequence[Period],
     settlement: date,
 ) -> PricingTerms:
-    """Build normalized per-100-face cash flows, exponents, and effective yield mode."""
-    _, first_period = current_period(schedule, settlement)
+    """Build normalized per-100-face cash flows, exponents, and effective yield mode.
+
+    In ``PERIODIC`` mode:
+    - Regular Period 1 uses ``w = 1 - a``; stub Period 1 uses ``w = f * YF(s, end_1)``.
+    - Subsequent regular periods add ``1``; a trailing back-stub adds ``f * YF_stub``.
+    - Final period (``N == 1``): uses ``SIMPLE`` (``CF / (1 + w * y / f)``) iff ``w <= 1``,
+      and ``PERIODIC`` compounding (``CF / (1 + y / f)^w``) when ``w > 1`` (long back stub,
+      matching QuantLib ``SimpleThenCompounded``).
+    """
+    start_idx, first_period = current_period(schedule, settlement)
     cfs = cashflows_after(schedule, settlement, ts.record_date_days)
     ai = accrued_interest(ts, schedule, settlement)
 
@@ -220,9 +321,8 @@ def extract_pricing_terms(
             )
 
         if ts.yield_convention == YieldConv.PERIODIC:
-            a = _clamped_accrual_fraction(ts, first_period, settlement)
-            w = _ONE - a
-            if len(cfs) == 1:
+            w = _remaining_periodic_weight(ts, first_period, settlement)
+            if len(cfs) == 1 and w <= _ONE:
                 t_rem = w / Decimal(ts.frequency)
                 return PricingTerms(
                     cfs_per_100=cfs_100,
@@ -234,10 +334,14 @@ def extract_pricing_terms(
                     original_mode=YieldConv.PERIODIC,
                     original_freq=ts.frequency,
                 )
-            taus = tuple(w + Decimal(idx) for idx in range(len(cfs)))
+            tau_list: list[Decimal] = [w]
+            running_tau = w
+            for period in schedule[start_idx + 1 :]:
+                running_tau += _period_length_in_periods(ts, period)
+                tau_list.append(running_tau)
             return PricingTerms(
                 cfs_per_100=cfs_100,
-                taus=taus,
+                taus=tuple(tau_list),
                 effective_mode=YieldConv.PERIODIC,
                 effective_freq=ts.frequency,
                 cashflows=cfs,
@@ -247,8 +351,7 @@ def extract_pricing_terms(
             )
 
         taus = tuple(
-            year_fraction(DayCount.ACT_365F, settlement, cf.pay_date)
-            for cf in cfs
+            year_fraction(DayCount.ACT_365F, settlement, cf.pay_date) for cf in cfs
         )
         return PricingTerms(
             cfs_per_100=cfs_100,

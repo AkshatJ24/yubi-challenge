@@ -30,7 +30,7 @@ from hypothesis import strategies as st
 from tests.conftest import assert_dec_close
 
 from bondengine.core.decimal_ctx import D, engine_context
-from bondengine.core.enums import DayCount, YieldConv
+from bondengine.core.enums import BDC, DayCount, Stub, YieldConv
 from bondengine.core.errors import (
     InvalidTermSheet,
     SettlementOnOrAfterMaturity,
@@ -48,6 +48,10 @@ from bondengine.pricing import (
     price,
     price_from_yield,
 )
+from bondengine.pricing.reference import extract_pricing_terms
+from bondengine.pricing.risk import bump_dv01, risk_measures
+from bondengine.pricing.yieldsolver import yield_from_price
+from bondengine.schedule.cashflows import icma_year_fraction_in_period
 from bondengine.schedule.generator import build_schedule
 
 _GOLDEN_PATH = Path(__file__).parent / "golden" / "golden_vectors.json"
@@ -478,4 +482,236 @@ def test_I05_property_strict_monotonicity_all_modes_and_full_domain(
         y2 = lo_bound + f2 * (hi_bound - lo_bound)
 
     assert dirty_from_yield(ts, sched, settlement, y1) > dirty_from_yield(ts, sched, settlement, y2)
+
+
+def test_E07_T1_short_back_stub_icma_simple_interest_exact(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-07/T1: Short back stub par bond prices to exact 100.0 (not 97.3244)."""
+    ts = _make_bond(
+        id="T1-SHORT-BACK",
+        issue_date="2024-03-15",
+        maturity_date="2024-05-10",
+        coupon_rate="0.08",
+        frequency=2,
+        day_count="ACT_ACT_ICMA",
+        stub="SHORT_BACK",
+        bdc="UNADJUSTED",
+    )
+    sched = build_schedule(ts, weekends_only_calendar)
+    s = date(2024, 3, 15)
+    y = D("0.08")
+    terms = extract_pricing_terms(ts, sched, s)
+    res = price_from_yield(ts, s, y, weekends_only_calendar, schedule=sched)
+
+    with engine_context():
+        yf = Decimal(56) / (Decimal(2) * Decimal(184))
+        w = Decimal(2) * yf
+        t_rem_expected = w / Decimal(2)
+        coupon_expected = Decimal(100) * y * yf
+        dirty_expected = (Decimal(100) + coupon_expected) / (Decimal(1) + w * y / Decimal(2))
+
+    assert terms.effective_mode is YieldConv.SIMPLE
+    assert_dec_close(terms.taus[0], t_rem_expected, tol="1e-30")
+    assert res.accrued == Decimal(0)
+    assert_dec_close(res.dirty, dirty_expected, tol="1e-30")
+    assert_dec_close(res.dirty, Decimal(100), tol="1e-30")
+    assert_dec_close(res.clean, Decimal(100), tol="1e-30")
+
+
+def test_E07_T2_long_front_stub_icma_accrued_and_dirty_exact(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-07/T2: Long front stub accrued is exact 10/7 (not 1.4171) and w == 1 at quasi boundary."""
+    ts = _make_bond(
+        id="T2-LONG-FRONT",
+        issue_date="2024-01-10",
+        maturity_date="2026-03-15",
+        coupon_rate="0.08",
+        frequency=2,
+        day_count="ACT_ACT_ICMA",
+        stub="LONG_FRONT",
+        bdc="UNADJUSTED",
+    )
+    sched = build_schedule(ts, weekends_only_calendar)
+    s = date(2024, 3, 15)
+    y = D("0.08")
+    terms = extract_pricing_terms(ts, sched, s)
+    res = price_from_yield(ts, s, y, weekends_only_calendar, schedule=sched)
+
+    # Verify helper exactness and additivity on the stub period
+    p0 = sched[0]
+    y_part1 = icma_year_fraction_in_period(ts, p0, date(2024, 1, 10), s)
+    y_part2 = icma_year_fraction_in_period(ts, p0, s, date(2024, 9, 15))
+    y_full = icma_year_fraction_in_period(ts, p0, date(2024, 1, 10), date(2024, 9, 15))
+    with engine_context():
+        assert abs((y_part1 + y_part2) - y_full) <= Decimal("1e-32")
+        expected_ai = Decimal(10) / Decimal(7)
+        expected_dirty = Decimal(9225) / Decimal(91)
+        expected_clean = Decimal(9095) / Decimal(91)
+
+    assert terms.taus == (Decimal(1), Decimal(2), Decimal(3), Decimal(4))
+    assert_dec_close(res.accrued, expected_ai, tol="1e-30")
+    assert_dec_close(res.dirty, expected_dirty, tol="1e-30")
+    assert_dec_close(res.clean, expected_clean, tol="1e-30")
+
+
+def test_E07_T3_T4_stub_boundaries_long_back_compounding_and_regular_regression(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-07/T3/T4: Stub start/end boundaries, N=1 w>1 compounding, and regular period parity."""
+    # T4a: Long front stub at start (AI=0, w=247/182) and 1 day before end (w=1/184)
+    ts_lf = _make_bond(
+        id="T4-LF",
+        issue_date="2024-01-10",
+        maturity_date="2026-03-15",
+        coupon_rate="0.08",
+        frequency=2,
+        day_count="ACT_ACT_ICMA",
+        stub="LONG_FRONT",
+        bdc="UNADJUSTED",
+    )
+    sched_lf = build_schedule(ts_lf, weekends_only_calendar)
+    terms_start = extract_pricing_terms(ts_lf, sched_lf, date(2024, 1, 10))
+    terms_end_m1 = extract_pricing_terms(ts_lf, sched_lf, date(2024, 9, 14))
+    with engine_context():
+        assert terms_start.accrued == Decimal(0)
+        assert_dec_close(terms_start.taus[0], Decimal(247) / Decimal(182), tol="1e-30")
+        assert_dec_close(terms_end_m1.taus[0], Decimal(1) / Decimal(184), tol="1e-30")
+
+    # T4b: Long back stub N=1 uses PERIODIC compounding when w > 1, SIMPLE when w <= 1
+    ts_lb = _make_bond(
+        id="T4-LB",
+        issue_date="2024-03-15",
+        maturity_date="2025-05-10",
+        coupon_rate="0.08",
+        frequency=2,
+        day_count="ACT_ACT_ICMA",
+        stub="LONG_BACK",
+        bdc="UNADJUSTED",
+    )
+    sched_lb = build_schedule(ts_lb, weekends_only_calendar)
+    s_lb_start = date(2024, 9, 15)  # start of final LONG_BACK stub, N=1, w = 30/23 > 1
+    terms_lb_start = extract_pricing_terms(ts_lb, sched_lb, s_lb_start)
+    assert len(terms_lb_start.cfs_per_100) == 1
+    assert terms_lb_start.effective_mode is YieldConv.PERIODIC
+    assert terms_lb_start.accrued == Decimal(0)
+    with engine_context():
+        w_lb = Decimal(30) / Decimal(23)
+        assert_dec_close(terms_lb_start.taus[0], w_lb, tol="1e-30")
+        cf_lb = Decimal(100) + Decimal(100) * Decimal("0.08") * (Decimal(15) / Decimal(23))
+        expected_lb_dirty = cf_lb / (Decimal("1.04") ** w_lb)
+    res_lb = price_from_yield(ts_lb, s_lb_start, D("0.08"), weekends_only_calendar, schedule=sched_lb)
+    assert_dec_close(res_lb.dirty, expected_lb_dirty, tol="1e-30")
+
+    # 1 day before maturity on the same LONG_BACK stub: w = 1/184 <= 1 -> SIMPLE
+    terms_lb_end = extract_pricing_terms(ts_lb, sched_lb, date(2025, 5, 9))
+    assert terms_lb_end.effective_mode is YieldConv.SIMPLE
+    with engine_context():
+        assert_dec_close(terms_lb_end.taus[0], Decimal(1) / Decimal(368), tol="1e-30")
+
+    # T3: Regular-period bond retains exact w = 1 - a and bit-identical accrued/dirty
+    ts_reg = _make_bond(
+        id="T3-REG",
+        issue_date="2024-03-15",
+        maturity_date="2026-03-15",
+        coupon_rate="0.06",
+        frequency=2,
+        day_count="ACT_ACT_ICMA",
+        bdc="UNADJUSTED",
+    )
+    sched_reg = build_schedule(ts_reg, weekends_only_calendar)
+    terms_reg = extract_pricing_terms(ts_reg, sched_reg, date(2024, 5, 15))
+    with engine_context():
+        expected_w = Decimal(1) - Decimal(61) / Decimal(184)
+        expected_w1 = expected_w + Decimal(1)
+    assert terms_reg.taus[0] == expected_w
+    assert terms_reg.taus[1] == expected_w1
+
+
+@settings(derandomize=True, max_examples=80, deadline=None)
+@given(
+    stub=st.sampled_from(list(Stub)),
+    day_count=st.sampled_from(
+        [DayCount.ACT_ACT_ICMA, DayCount.THIRTY_360_US, DayCount.ACT_365F]
+    ),
+    frequency=st.sampled_from([1, 2, 4]),
+    yield_conv=st.sampled_from(list(YieldConv)),
+    coupon_bps=st.integers(min_value=100, max_value=1000),
+    yield_bps=st.integers(min_value=0, max_value=1500),
+    issue_year=st.integers(min_value=2021, max_value=2025),
+    issue_month=st.integers(min_value=1, max_value=12),
+    issue_day=st.integers(min_value=1, max_value=25),
+    years=st.integers(min_value=1, max_value=6),
+    stub_extra_days=st.integers(min_value=15, max_value=75),
+)
+def test_I01_I02_I05_I09_E07_property_random_stub_bonds_and_continuity(
+    stub: Stub,
+    day_count: DayCount,
+    frequency: int,
+    yield_conv: YieldConv,
+    coupon_bps: int,
+    yield_bps: int,
+    issue_year: int,
+    issue_month: int,
+    issue_day: int,
+    years: int,
+    stub_extra_days: int,
+) -> None:
+    """I-01/I-02/I-05/I-09/E-07: Stub bonds satisfy all invariants and 1-day dirty continuity."""
+    issue = date(issue_year, issue_month, issue_day)
+    maturity = date(issue_year + years, issue_month, issue_day) + timedelta(days=stub_extra_days)
+    with engine_context():
+        y = Decimal(yield_bps) / Decimal(10000)
+        coupon_rate = Decimal(coupon_bps) / Decimal(10000)
+        y_hi = y + D("0.01")
+
+    ts = TermSheet(
+        isin_or_id="STUB-PROP",
+        face=Decimal(100),
+        issue_date=issue,
+        maturity_date=maturity,
+        coupon_rate=coupon_rate,
+        frequency=frequency,
+        day_count=day_count,
+        bdc=BDC.UNADJUSTED,
+        eom=False,
+        stub=stub,
+        yield_convention=yield_conv,
+    )
+    sched = build_schedule(ts, WEEKENDS_ONLY)
+    stub_period = sched[0] if stub in (Stub.SHORT_FRONT, Stub.LONG_FRONT) else sched[-1]
+    assert stub_period.is_stub is True
+
+    s0 = stub_period.accrual_start
+    s1 = s0 + timedelta(days=1)
+
+    res0 = price_from_yield(ts, s0, y, WEEKENDS_ONLY, schedule=sched)
+    res1 = price_from_yield(ts, s1, y, WEEKENDS_ONLY, schedule=sched)
+
+    # Continuity: dirty(stub_start) vs dirty(stub_start + 1 day) must differ by < 0.05 per 100
+    with engine_context():
+        assert abs(res1.dirty - res0.dirty) < Decimal("0.05")
+
+    # I-02: dirty == clean + accrued
+    with engine_context():
+        assert abs(res0.dirty - (res0.clean + res0.accrued)) <= Decimal("1e-30")
+        assert abs(res1.dirty - (res1.clean + res1.accrued)) <= Decimal("1e-30")
+
+    # I-01: price -> yield -> price round-trip at stub_start + 1 day (non-zero accrued)
+    y_solved, _ = yield_from_price(ts, sched, s1, res1.dirty)
+    p_back = dirty_from_yield(ts, sched, s1, y_solved)
+    assert_dec_close(y_solved, y, tol="1e-10")
+    assert_dec_close(p_back, res1.dirty, tol="1e-10")
+
+    # I-05: strictly decreasing in yield
+    p_higher_y = dirty_from_yield(ts, sched, s1, y_hi)
+    assert res1.dirty > p_higher_y
+
+    # I-09: analytic DV01 matches 1bp bump-and-reprice across all four YieldConv modes
+    analytic = risk_measures(ts, sched, s1, y)["dv01"]
+    fd = bump_dv01(ts, sched, s1, y)
+    with engine_context():
+        rel_err = abs(analytic - fd) / max(analytic, Decimal("1e-12"))
+    assert rel_err <= Decimal("1e-6")
 
