@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -22,8 +22,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from tests.conftest import assert_dec_close
 
+from bondengine.api.serialization import canonical_json
 from bondengine.core.decimal_ctx import D, engine_context
-from bondengine.core.errors import DemandCurveError
+from bondengine.core.errors import DemandCurveError, InvalidTermSheet
 from bondengine.core.models import PriceRequest, TermSheet
 from bondengine.dates.calendars import Calendar
 from bondengine.demand import (
@@ -39,7 +40,7 @@ from bondengine.demand import (
     price_yield_elasticity,
     revenue_max_price,
 )
-from bondengine.demand.auction import DEFAULT_QUANTUM
+from bondengine.demand.auction import DEFAULT_QUANTUM, Allocation, AuctionResult
 from bondengine.pricing import price as price_bond
 
 
@@ -595,4 +596,222 @@ def test_I12_property_arc_elasticity_exact_midpoint_and_strict_sign(
             expected = ((q2 - q1) / (p2 - p1)) * ((p1 + p2) / (q1 + q2))
             assert e < Decimal(0)
             assert_dec_close(e, expected, tol="1e-30")
+
+
+def test_E19_I14_auction_empty_generator_and_non_bid_elements_raise() -> None:
+    """E-19/I-14: Empty generator raises AUCTION_EMPTY_BIDS; dict bid raises AUCTION_INVALID_BID."""
+    empty_gen = (b for b in [])
+    with pytest.raises(DemandCurveError) as exc_empty:
+        clear_uniform_price(empty_gen, "100")  # type: ignore[arg-type]
+    assert exc_empty.value.code == "AUCTION_EMPTY_BIDS"
+
+    raw_dict_bids = [{"bidder_id": "B1", "price": "100", "quantity": "10"}]
+    with pytest.raises(DemandCurveError) as exc_dict:
+        clear_uniform_price(raw_dict_bids, "10")  # type: ignore[arg-type]
+    assert exc_dict.value.code == "AUCTION_INVALID_BID"
+
+    with pytest.raises(DemandCurveError) as exc_disc:
+        clear_discriminatory(raw_dict_bids, "10")  # type: ignore[arg-type]
+    assert exc_disc.value.code == "AUCTION_INVALID_BID"
+
+
+def test_E19_I14_auction_quantum_too_fine_guards_all_three_repros() -> None:
+    """E-19/I-14: Extreme quantity/quantum ratios raise AUCTION_QUANTUM_TOO_FINE."""
+    # Repro 1: size=1e59, three bids of 1e59, quantum=1e-10 (previously infinite loop)
+    bids_1e59 = [Bid(f"B{i}", D("100"), D("1e59")) for i in range(3)]
+    with pytest.raises(DemandCurveError) as exc_1:
+        clear_uniform_price(bids_1e59, D("1e59"), quantum=D("1e-10"))
+    assert exc_1.value.code == "AUCTION_QUANTUM_TOO_FINE"
+    assert "TOO FINE" in exc_1.value.message.upper()
+
+    # Repro 2: size=2, three bids of 1, quantum=1e-34 (previously over-allocated by 1e-34)
+    bids_1 = [Bid(f"B{i}", D("100"), D("1")) for i in range(3)]
+    with pytest.raises(DemandCurveError) as exc_2:
+        clear_uniform_price(bids_1, D("2"), quantum=D("1e-34"))
+    assert exc_2.value.code == "AUCTION_QUANTUM_TOO_FINE"
+    assert "TOO FINE" in exc_2.value.message.upper()
+
+    # Repro 3: 1e33 whale + 1000 retail bids of 0.4, size=1e33+100 (previously absorbed retail)
+    bids_whale = [Bid("WHALE", D("101"), D("1e33"))] + [
+        Bid(f"R{i:04d}", D("100"), D("0.4")) for i in range(1000)
+    ]
+    with engine_context():
+        size_whale = D("1e33") + D("100")
+    with pytest.raises(DemandCurveError) as exc_3:
+        clear_uniform_price(bids_whale, size_whale)
+    assert exc_3.value.code == "AUCTION_QUANTUM_TOO_FINE"
+    assert "TOO FINE" in exc_3.value.message.upper()
+
+
+def test_E19_I14_auction_numeric_overflow_wrapped_as_typed_error() -> None:
+    """E-19/I-14: decimal.Overflow in clearing/pro-rata raises AUCTION_NUMERIC_OVERFLOW."""
+    bids_big = [
+        Bid("B1", D("1e500000"), D("1e500000")),
+        Bid("B2", D("1e500000"), D("1e500000")),
+    ]
+    with pytest.raises(DemandCurveError) as exc_ovf:
+        clear_uniform_price(bids_big, D("1e500000"), quantum=D("1e500000"))
+    assert exc_ovf.value.code == "AUCTION_NUMERIC_OVERFLOW"
+
+    # Undersubscribed discriminatory WAP overflow (clearing_price * allocated_quantity = 1e1000000)
+    with pytest.raises(DemandCurveError) as exc_wap:
+        clear_discriminatory(bids_big, D("3e500000"), quantum=D("1e500000"))
+    assert exc_wap.value.code == "AUCTION_NUMERIC_OVERFLOW"
+
+    # Total demand summation overflow at default quantum
+    bids_emax = [
+        Bid("B1", D("100"), D("1e999999")),
+        Bid("B2", D("100"), D("1e999999")),
+    ]
+    with pytest.raises(DemandCurveError) as exc_sum:
+        clear_uniform_price(bids_emax, D("1e999999"))
+    assert exc_sum.value.code == "AUCTION_NUMERIC_OVERFLOW"
+
+
+def test_E19_I14_auction_validates_both_quantum_and_lot() -> None:
+    """E-19/I-14: Invalid quantum with valid lot raises AUCTION_NON_POSITIVE_LOT in both modes."""
+    bids = [Bid("B1", D("100"), D("10"))]
+
+    for fn in (clear_uniform_price, clear_discriminatory):
+        with pytest.raises(DemandCurveError) as exc_neg_q:
+            fn(bids, "10", quantum="-5", lot="1")
+        assert exc_neg_q.value.code == "AUCTION_NON_POSITIVE_LOT"
+
+        with pytest.raises(DemandCurveError) as exc_zero_q:
+            fn(bids, "10", quantum="0", lot="1")
+        assert exc_zero_q.value.code == "AUCTION_NON_POSITIVE_LOT"
+
+        with pytest.raises(DemandCurveError) as exc_neg_lot:
+            fn(bids, "10", quantum="1e-10", lot="-1")
+        assert exc_neg_lot.value.code == "AUCTION_NON_POSITIVE_LOT"
+
+
+def test_E22_I14_implied_cutoff_yield_rejects_datetime_settlement(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-22/I-14: implied_cutoff_yield rejects datetime.datetime with INVALID_SETTLEMENT_TYPE."""
+    ts = _sample_bond()
+    bad_dt = datetime(2026, 3, 15, 10, 30)
+    with pytest.raises(InvalidTermSheet) as exc_dt:
+        implied_cutoff_yield(ts, bad_dt, D("100"), calendar=weekends_only_calendar)
+    assert exc_dt.value.code == "INVALID_SETTLEMENT_TYPE"
+
+
+def test_I12_auction_default_quantum_1e20_quantity_exact_conservation() -> None:
+    """I-12: Default quantum 1e-10 with 1e20 quantity clears and conserves size exactly."""
+    assert Decimal("1e-10") == DEFAULT_QUANTUM
+
+    # Single bid of 1e20 for size 1e20
+    single_res = clear_uniform_price([Bid("B1", D("100"), D("1e20"))], D("1e20"))
+    assert single_res.total_allocated == D("1e20")
+    with engine_context():
+        assert sum((a.allocated_quantity for a in single_res.allocations), Decimal(0)) == D("1e20")
+
+    # Pro-rata 1e20 total demand with non-divisible split (7e19 across 3 equal bids of 3e19)
+    bids_pro_rata = [
+        Bid("B1", D("101"), D("1e19")),
+        Bid("B2", D("100"), D("3e19")),
+        Bid("B3", D("100"), D("3e19")),
+        Bid("B4", D("100"), D("3e19")),
+    ]
+    res = clear_uniform_price(bids_pro_rata, D("8e19"))
+    assert res.fully_subscribed is True
+    assert res.total_demand == D("1e20")
+    assert res.total_allocated == D("8e19")
+    with engine_context():
+        assert sum((a.allocated_quantity for a in res.allocations), Decimal(0)) == D("8e19")
+    by_id = {a.bidder_id: a.allocated_quantity for a in res.allocations}
+    assert by_id == {
+        "B1": Decimal("10000000000000000000"),
+        "B2": Decimal("23333333333333333333.3333333334"),
+        "B3": Decimal("23333333333333333333.3333333333"),
+        "B4": Decimal("23333333333333333333.3333333333"),
+    }
+
+
+def test_I11_I12_normal_auctions_regression_bit_identical() -> None:
+    """I-11/I-12: Existing 5-bid and undersubscribed auctions return bit-identical outputs."""
+    bids_five = [
+        Bid("B5", D("99.50"), D("350")),
+        Bid("B3", D("100.00"), D("200")),
+        Bid("B1", D("101.00"), D("300")),
+        Bid("B4", D("100.00"), D("250")),
+        Bid("B2", D("100.50"), D("400")),
+    ]
+    u_res = clear_uniform_price(bids_five, "1000", lot="1")
+    with engine_context():
+        expected_u = AuctionResult(
+            auction_type="UNIFORM_PRICE",
+            target_size=D("1000"),
+            total_allocated=D("1000"),
+            total_demand=D("1500"),
+            cutoff_price=D("100.00"),
+            weighted_average_price=D("100.00"),
+            bid_to_cover=D("1.5"),
+            fully_subscribed=True,
+            undersubscribed=False,
+            allocations=(
+                Allocation("B1", D("101.00"), D("100.00"), D("300"), D("300"), D("1")),
+                Allocation("B2", D("100.50"), D("100.00"), D("400"), D("400"), D("1")),
+                Allocation(
+                    "B3", D("100.00"), D("100.00"), D("200"), D("133"), D("133") / D("200")
+                ),
+                Allocation(
+                    "B4", D("100.00"), D("100.00"), D("250"), D("167"), D("167") / D("250")
+                ),
+                Allocation("B5", D("99.50"), D("100.00"), D("350"), D("0"), D("0")),
+            ),
+        )
+    assert u_res == expected_u
+    assert canonical_json(u_res) == canonical_json(expected_u)
+
+    d_res = clear_discriminatory(bids_five, "1000", lot="1")
+    with engine_context():
+        expected_d = AuctionResult(
+            auction_type="DISCRIMINATORY",
+            target_size=D("1000"),
+            total_allocated=D("1000"),
+            total_demand=D("1500"),
+            cutoff_price=D("100.00"),
+            weighted_average_price=D("100.50"),
+            bid_to_cover=D("1.5"),
+            fully_subscribed=True,
+            undersubscribed=False,
+            allocations=(
+                Allocation("B1", D("101.00"), D("101.00"), D("300"), D("300"), D("1")),
+                Allocation("B2", D("100.50"), D("100.50"), D("400"), D("400"), D("1")),
+                Allocation(
+                    "B3", D("100.00"), D("100.00"), D("200"), D("133"), D("133") / D("200")
+                ),
+                Allocation(
+                    "B4", D("100.00"), D("100.00"), D("250"), D("167"), D("167") / D("250")
+                ),
+                Allocation("B5", D("99.50"), D("99.50"), D("350"), D("0"), D("0")),
+            ),
+        )
+    assert d_res == expected_d
+    assert canonical_json(d_res) == canonical_json(expected_d)
+
+    bids_under = [
+        Bid("B1", D("101"), D("200")),
+        Bid("B2", D("99.5"), D("300")),
+    ]
+    under_res = clear_uniform_price(bids_under, "1000")
+    expected_under = AuctionResult(
+        auction_type="UNIFORM_PRICE",
+        target_size=D("1000"),
+        total_allocated=D("500"),
+        total_demand=D("500"),
+        cutoff_price=D("99.5"),
+        weighted_average_price=D("99.5"),
+        bid_to_cover=D("0.5"),
+        fully_subscribed=False,
+        undersubscribed=True,
+        allocations=(
+            Allocation("B1", D("101"), D("99.5"), D("200"), D("200"), D("1")),
+            Allocation("B2", D("99.5"), D("99.5"), D("300"), D("300"), D("1")),
+        ),
+    )
+    assert under_res == expected_under
+    assert canonical_json(under_res) == canonical_json(expected_under)
 
