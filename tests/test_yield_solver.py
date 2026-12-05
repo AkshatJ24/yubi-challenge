@@ -202,3 +202,39 @@ def test_golden_excel_doc_yield_unverified(weekends_only_calendar: Calendar) -> 
     settlement = date.fromisoformat(vec["settlement"])
     y_solved, _ = yield_from_clean(ts, sched, settlement, D(vec["expected_clean"]))
     assert_dec_close(y_solved, vec["yield"], tol="1e-6")
+
+
+def test_I01_E09_F2_zero_coupon_icma_and_non_100_face_round_trip(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """I-01/E-09/F2: frequency=0 with ACT_ACT_ICMA and face!=100 round-trips cleanly (no skip)."""
+    ts = TermSheet.from_dict(
+        {
+            "id": "ZC-ICMA-F2",
+            "face": "2500",
+            "issue_date": "2024-03-15",
+            "maturity_date": "2029-03-15",
+            "coupon_rate": "0",
+            "frequency": 0,
+            "day_count": "ACT_ACT_ICMA",
+            "bdc": "UNADJUSTED",
+            "redemption": "105",
+        }
+    )
+    sched = build_schedule(ts, weekends_only_calendar)
+    s = date(2025, 6, 20)
+    y_in = D("0.0635")
+
+    res_y = price_from_yield(ts, s, y_in, weekends_only_calendar, schedule=sched)
+    y_solved, iters = yield_from_clean(ts, sched, s, res_y.clean)
+    res_c = price(PriceRequest(term_sheet=ts, settlement=s, clean_price=res_y.clean), weekends_only_calendar)
+    res_d = price(PriceRequest(term_sheet=ts, settlement=s, dirty_price=res_y.dirty), weekends_only_calendar)
+
+    assert iters >= 1
+    assert res_y.cashflows[0].principal == Decimal(2500)
+    assert res_y.cashflows[0].redemption_premium == Decimal(125)
+    assert_dec_close(y_solved, y_in, tol="1e-10")
+    assert_dec_close(res_c.dirty, res_y.dirty, tol="1e-10")
+    assert_dec_close(res_d.clean, res_y.clean, tol="1e-10")
+    assert_dec_close(res_c.dv01, res_y.dv01, tol="1e-10")
+

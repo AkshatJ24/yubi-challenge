@@ -364,3 +364,118 @@ def test_I05_property_price_strictly_decreasing_in_yield(
     p1 = dirty_from_yield(ts, sched, s, y1)
     p2 = dirty_from_yield(ts, sched, s, y2)
     assert p1 > p2
+
+
+def test_E10_E11_E12_exact_closed_form_extremes_and_all_yield_modes(
+    weekends_only_calendar: Calendar,
+) -> None:
+    """E-10/E-11/E-12: Exact rational prices at y=-1.5, 0, 10 and across all 4 YieldConv modes."""
+    # 6 remaining semiannual periods (3, 3, 3, 3, 3, 103) at s=2026-03-15
+    ts_6p = TermSheet.from_dict(
+        {
+            "id": "EXACT-EXTREME",
+            "face": "1000",  # non-100 face to test per-100 normalization simultaneously
+            "issue_date": "2024-03-15",
+            "maturity_date": "2029-03-15",
+            "coupon_rate": "0.06",
+            "frequency": 2,
+            "day_count": "ACT_ACT_ICMA",
+            "bdc": "UNADJUSTED",
+        }
+    )
+    sched_6p = build_schedule(ts_6p, weekends_only_calendar)
+    s_6p = date(2026, 3, 15)
+
+    # y = -1.5 => 1 + y/2 = 1/4 => P = 3*(4+16+64+256+1024+4096) + 100*4096 = 425980
+    assert dirty_from_yield(ts_6p, sched_6p, s_6p, D("-1.5")) == Decimal(425980)
+    # y = 0 => P = 118 exactly
+    assert dirty_from_yield(ts_6p, sched_6p, s_6p, Decimal(0)) == Decimal(118)
+    # y = 10 => 1 + y/2 = 6 => P = 28093 / 46656 exactly
+    with engine_context():
+        expected_p10 = Decimal(28093) / Decimal(46656)
+    assert_dec_close(dirty_from_yield(ts_6p, sched_6p, s_6p, D("10")), expected_p10, tol="1e-30")
+
+    # 2y annual ACT_365F (non-leap 2025->2027 => t1=1, t2=2 exactly), c=6%, y=5%
+    results: dict[YieldConv, Decimal] = {}
+    for mode in YieldConv:
+        ts_m = TermSheet.from_dict(
+            {
+                "id": f"MODE-{mode.value}",
+                "face": "500",
+                "issue_date": "2025-03-15",
+                "maturity_date": "2027-03-15",
+                "coupon_rate": "0.06",
+                "frequency": 1,
+                "day_count": "ACT_365F",
+                "bdc": "UNADJUSTED",
+                "yield_convention": mode.value,
+            }
+        )
+        res = price_from_yield(ts_m, date(2025, 3, 15), D("0.05"), weekends_only_calendar)
+        results[mode] = res.dirty
+
+    with engine_context():
+        exp_ann = Decimal(44920) / Decimal(441)
+        exp_simp = Decimal(7860) / Decimal(77)
+        exp_cont = Decimal(6) * D("-0.05").exp() + Decimal(106) * D("-0.10").exp()
+    assert_dec_close(results[YieldConv.PERIODIC], exp_ann, tol="1e-30")
+    assert_dec_close(results[YieldConv.ANNUAL], exp_ann, tol="1e-30")
+    assert_dec_close(results[YieldConv.SIMPLE], exp_simp, tol="1e-30")
+    assert_dec_close(results[YieldConv.CONTINUOUS], exp_cont, tol="1e-30")
+    assert results[YieldConv.CONTINUOUS] < results[YieldConv.ANNUAL] < results[YieldConv.SIMPLE]
+
+
+@settings(derandomize=True, max_examples=120)
+@given(
+    mode=st.sampled_from(list(YieldConv)),
+    freq=st.sampled_from([0, 1, 2, 4, 12]),
+    is_final_period=st.booleans(),
+    frac_lo=st.floats(min_value=0.02, max_value=0.85, allow_nan=False, allow_infinity=False),
+    frac_span=st.floats(min_value=0.01, max_value=0.14, allow_nan=False, allow_infinity=False),
+)
+def test_I05_property_strict_monotonicity_all_modes_and_full_domain(
+    mode: YieldConv,
+    freq: int,
+    is_final_period: bool,
+    frac_lo: float,
+    frac_span: float,
+) -> None:
+    """I-05: Strict monotonicity over full valid domain across all 4 modes, f=0, and N=1."""
+    issue = date(2024, 3, 15)
+    maturity = date(2024, 9, 15) if is_final_period else date(2029, 3, 15)
+    settlement = date(2024, 6, 15)
+    coupon = "0" if freq == 0 else "0.07"
+    dc = DayCount.ACT_365F if freq == 0 else DayCount.ACT_ACT_ICMA
+
+    ts = TermSheet(
+        isin_or_id="MONO-PROP",
+        face=Decimal(100),
+        issue_date=issue,
+        maturity_date=maturity,
+        coupon_rate=D(coupon),
+        frequency=freq,
+        day_count=dc,
+        yield_convention=mode,
+    )
+    sched = build_schedule(ts, WEEKENDS_ONLY)
+    eff_mode = YieldConv.ANNUAL if (freq == 0 and mode == YieldConv.PERIODIC) else mode
+    if eff_mode == YieldConv.PERIODIC:
+        lo_bound = Decimal(-freq) + Decimal("0.05")
+    elif eff_mode == YieldConv.ANNUAL:
+        lo_bound = Decimal("-0.95")
+    elif eff_mode == YieldConv.SIMPLE:
+        t_max = Decimal((maturity - settlement).days) / Decimal(365)
+        lo_bound = (-Decimal(1) / t_max) + Decimal("0.05")
+    else:
+        lo_bound = Decimal("-2")
+    hi_bound = Decimal(10)
+
+    # Convert strategy floats to exact decimal strings before entering Decimal math
+    f1 = D(f"{frac_lo:.6f}")
+    f2 = D(f"{frac_lo + frac_span:.6f}")
+    with engine_context():
+        y1 = lo_bound + f1 * (hi_bound - lo_bound)
+        y2 = lo_bound + f2 * (hi_bound - lo_bound)
+
+    assert dirty_from_yield(ts, sched, settlement, y1) > dirty_from_yield(ts, sched, settlement, y2)
+
