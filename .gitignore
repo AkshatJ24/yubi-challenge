@@ -10,3 +10,4 @@ ai_audit_notes.txt
 .staging/
 TEST_REPORT*.md
 .hypothesis/
+desktop.ini
