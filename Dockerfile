@@ -32,10 +32,12 @@ RUN if [ "$REQUIRE_HASHES" = "true" ]; then \
         && pip check; \
     fi
 
-# Layer 2 (offline): copy project metadata, source, and tests.
-COPY --chown=bonduser:bondgroup pyproject.toml README.md /app/
+# Layer 2 (offline): copy project metadata, root files, source, and tests.
+COPY --chown=bonduser:bondgroup README.md SUBMISSION.md Dockerfile Makefile pyproject.toml requirements.lock requirements-dev.lock /app/
 COPY --chown=bonduser:bondgroup src/ /app/src/
 COPY --chown=bonduser:bondgroup tests/ /app/tests/
+
+RUN chown bonduser:bondgroup /app
 
 USER bonduser
 

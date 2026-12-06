@@ -41,7 +41,8 @@ make test
 Raw equivalent:
 
 ```bash
-docker build --build-arg WITH_DEV=1 -t yubi-bond-test . && docker run --rm yubi-bond-test python -m pytest -q -p no:cacheprovider
+docker build --build-arg WITH_DEV=1 -t yubi-bond-test .
+docker run --rm yubi-bond-test python -m pytest -q -p no:cacheprovider --maxfail=5 --cov=bondengine --cov-report=term
 ```
 
 The suite covers unit tests, edge cases, hypothesis property tests, fast/reference parity, determinism across processes and `PYTHONHASHSEED` values, CLI/API behavior, and a repository-structure check. A QuantLib cross-check (`tests/test_quantlib_parity.py`) runs when QuantLib is installed and is skipped otherwise.
@@ -187,7 +188,8 @@ make test
 Raw equivalent:
 
 ```bash
-docker build --build-arg WITH_DEV=1 -t yubi-bond-test . && docker run --rm yubi-bond-test python -m pytest -q -p no:cacheprovider
+docker build --build-arg WITH_DEV=1 -t yubi-bond-test .
+docker run --rm yubi-bond-test python -m pytest -q -p no:cacheprovider --maxfail=5 --cov=bondengine --cov-report=term
 ```
 
 The suite covers unit tests, edge cases, hypothesis property tests, fast/reference parity, determinism across processes and `PYTHONHASHSEED` values, CLI/API behavior, and a repository-structure check. A QuantLib cross-check (`tests/test_quantlib_parity.py`) runs when QuantLib is installed and is skipped otherwise.

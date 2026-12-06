@@ -25,8 +25,9 @@ run:
 		exit 1; \
 	fi
 
-test: build
-	$(DOCKER) run --rm $(IMAGE) pytest -q --maxfail=1
+test:
+	$(DOCKER) build --build-arg WITH_DEV=1 -t $(IMAGE)-test .
+	$(DOCKER) run --rm $(IMAGE)-test python -m pytest -q -p no:cacheprovider --maxfail=5 --cov=bondengine --cov-report=term
 
 test-local:
 	$(PYTHON) -m pytest -q --maxfail=1
