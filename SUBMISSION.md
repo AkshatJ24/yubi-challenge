@@ -21,13 +21,13 @@ CLI (`python -m bondengine {demo|bench|price|elasticity|batch|serve}`; exits 0/2
 Pipeline: `core` (Pydantic v2, Decimal context, typed errors) -> `dates` -> `schedule` (unadjusted accrual, adjusted pay dates) -> `pricing` (reference, Newton+bisection, risk) / `fast` (padded `(B,Kmax)` NumPy matrices) -> `market` (zero curves, Z/G-spreads) -> `demand` -> `api` (canonical JSON, SHA-256).
 
 Formulas (per 100 face):
-- Dirty price: `P_dirty=sum_{k=1..N} CF_k/(1+y/f)^tau_k`, `tau_1=w` (regular `w=1-a`; stubs `w=f*YF(s,end_1)`), `tau_k=tau_{k-1}+1` (`+f*YF_stub` back stub); `Clean=P_dirty-AI`.
-- Accrued: `AI=coupon_1*a` (ex-coupon `-coupon_1*(1-a)`).
-- ICMA Rule 251 stub: unadjusted regular-grid notional periods (`1/f` per full period + `days/(f*notional_days)`).
-- Final-period simple (`N=1,w<=1`): `P_dirty=CF_1/(1+w*y/f)` (`w>1` compound).
-- Risk: `D_mod=-P'/P` (periodic `D_mac/(1+y/f)`); convexity `C=sum PV_k*tau_k*(tau_k+1)/((1+y/f)^2*f^2*P_dirty)`; `DV01=D_mod*P_dirty*0.0001`.
-- Elasticity: arc `((Q2-Q1)/((Q1+Q2)/2))/((P2-P1)/((P1+P2)/2))`; log-log OLS `ln Q=a+e*ln P`.
-- Uniform-price auction: sort price desc (`bid_id` asc, qty desc, index asc), fill to `S`, marginal pro-rata `rem*Q_i/sum(Q_cut)` floored to `1e-10` quantum, largest-remainder cap-and-redistribute (`sum=S`).
+- Dirty price: $P_{dirty}=\sum_{k=1}^{N}CF_k(1+y/f)^{-\tau_k}$, $\tau_1=w$ ($1-a$ regular; $f\cdot YF(s,end_1)$ stub), $\tau_k=\tau_{k-1}+1$ ($+f\cdot YF_{stub}$ back); $P_{clean}=P_{dirty}-AI$.
+- Accrued: $AI=c_1a$ (ex-coupon $-c_1(1-a)$), $c_1$: first coupon.
+- ICMA 251 stub: unadjusted regular-grid notional periods, $1/f$/period + $days/(f\cdot notionalDays)$.
+- Final period ($N=1,w\le1$): $P_{dirty}=CF_1/(1+wy/f)$ ($w>1$ compound).
+- Risk: $D_{mod}=-P'/P$ (periodic $D_{mac}/(1+y/f)$); $C=\sum_k PV_k\tau_k(\tau_k+1)/\left((1+y/f)^2f^2P_{dirty}\right)$; $DV01=D_{mod}P_{dirty}10^{-4}$.
+- Elasticity: arc $E=\dfrac{(Q_2-Q_1)/\bar Q}{(P_2-P_1)/\bar P}$ ($\bar Q,\bar P$ midpoints); log-log OLS $\ln Q=\alpha+\varepsilon\ln P$.
+- Uniform auction: sort price desc (`bid_id` asc, qty desc, index asc), fill to $S$, pro-rata $rem\cdot Q_i/\sum Q_{cut}$ floored to $10^{-10}$, largest-remainder cap/redistribute ($\sum alloc=S$).
 
 34-digit `Decimal` (trapped overflow/invalid ops, 10 dp boundary quantization) eliminates binary drift; NumPy `float64` delivers vectorized throughput within `1e-13` parity.
 
