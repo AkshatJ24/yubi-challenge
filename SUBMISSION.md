@@ -6,7 +6,7 @@ Institution & Roll Identifier: VIT Bhopal University | 23BAI10181
 
 GitHub Repository Link: https://github.com/AkshatJ24/yubi-challenge
 
-Target Commit Hash: see submission email (frozen commit; this file is part of it)
+Target Commit Hash: 176922099dc4929ee1547d12909c82ba1c3a885c (code frozen; the submitted commit only adds this line)
 
 ## 1. Problem Definition
 BondEngine is a deterministic, high-throughput fixed-income pricing engine. Given a JSON term sheet, holiday calendar, settlement date, and market input (yield, price, zero curve, or order book), it outputs schedules, accrued interest, prices, yields, risk (duration, convexity, DV01), Z/G-spreads, demand elasticity, and auction clearing across bullet, zero-coupon, step-up, and amortizing bonds (7 day-counts, 5 BDCs, frequencies 0/1/2/4/12, stubs, EOM, ex-coupon) as canonical JSON with SHA-256 `result_hash`.
